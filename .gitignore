@@ -1,0 +1,7 @@
+# third-party sources (cloned locally, not part of our repo)
+lib/
+# CLion build output and IDE state
+cmake-build-*/
+.idea/
+# offscreen test screenshots
+tools/screens/
