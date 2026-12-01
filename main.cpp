@@ -85,7 +85,7 @@ constexpr int START_LIVES = 100;
 // ============================================================================
 
 // --- Bloon layers ---
-enum Layer { RED, BLUE, YELLOW, BLACK };
+enum Layer { RED, BLUE, YELLOW, BLACK, LAYER_COUNT };
 
 struct LayerDef {
     SDL_Color color;       // tint applied to the white bloon sprite
@@ -98,6 +98,7 @@ constexpr LayerDef LAYERS[] = {
     /* YELLOW */ {{250, 215,  40, 255}, 2.8f},
     /* BLACK  */ {{ 45,  45,  55, 255}, 2.2f},
 };
+static_assert(std::size(LAYERS) == LAYER_COUNT, "one row per layer");
 
 // --- Tower kinds (shop data) and the three towers the scripted player places ---
 enum TowerKind { MONKEY, CANNON, TOWER_KINDS };
@@ -325,12 +326,33 @@ constexpr int segStart(int s)
 }
 constexpr int segEnd(int s) { return SHOTS[SEGS[s].endedBy].hitFrame; }
 
+// Every parent row comes before its children, so one pass in index order can use the
+// parent's already-computed value (and a cycle in the parent links is impossible).
+constexpr bool parentsComeFirst()
+{
+    for (int s = 0; s < SEG_COUNT; ++s)
+        if (SEGS[s].parent >= s) return false;
+    return true;
+}
+static_assert(parentsComeFirst(), "a segment's parent must be listed before it");
+
+// Distance along the path at which each segment appears: 0 for a root, otherwise the
+// point where its parent was popped (+ offset). Computed once, at compile time.
+constexpr std::array<float, SEG_COUNT> buildDistStart()
+{
+    std::array<float, SEG_COUNT> d{};
+    for (int s = 0; s < SEG_COUNT; ++s) {
+        const int p = SEGS[s].parent;
+        d[s] = p < 0 ? 0.0f
+                     : d[p] + float(segStart(s) - segStart(p)) * LAYERS[SEGS[p].layer].speed + SEGS[s].offset;
+    }
+    return d;
+}
+constexpr std::array<float, SEG_COUNT> SEG_DIST_START = buildDistStart();
+
 constexpr float segDistAt(int s, int f)       // distance along the path at frame f
 {
-    const float d0 = SEGS[s].parent < 0
-        ? 0.0f
-        : segDistAt(SEGS[s].parent, segStart(s)) + SEGS[s].offset;
-    return d0 + float(f - segStart(s)) * LAYERS[SEGS[s].layer].speed;
+    return SEG_DIST_START[s] + float(f - segStart(s)) * LAYERS[SEGS[s].layer].speed;
 }
 
 // --- Rounds ---
@@ -406,9 +428,13 @@ constexpr Sheet EXPLOSION_SHEET{128, 128, 6, 5};
 constexpr SDL_FRect cell(const Sheet& s, int i) { return {s.cellW * i, 0, s.cellW, s.cellH}; }
 
 // Owns the window and renderer; declared first in main so it is destroyed last.
+// Not copyable: two copies would destroy the same window and renderer twice.
 struct Sdl {
     SDL_Window* win = nullptr;
     SDL_Renderer* ren = nullptr;
+    Sdl() = default;
+    Sdl(const Sdl&) = delete;
+    Sdl& operator=(const Sdl&) = delete;
     ~Sdl() {
         if (ren) SDL_DestroyRenderer(ren);
         if (win) SDL_DestroyWindow(win);
@@ -417,8 +443,12 @@ struct Sdl {
 };
 
 // Owns every texture; its destructor runs on every exit path, including errors.
+// Not copyable, for the same reason.
 struct Assets {
     std::array<SDL_Texture*, TEX_COUNT> tex{};
+    Assets() = default;
+    Assets(const Assets&) = delete;
+    Assets& operator=(const Assets&) = delete;
     ~Assets() {
         for (SDL_Texture* t : tex)
             if (t) SDL_DestroyTexture(t);
@@ -513,13 +543,31 @@ SDL_FPoint segPos(int s, int f) { return pathPoint(segDistAt(s, f)); }
 
 const TowerKindDef& kindOf(TowerId t) { return KINDS[TOWERS[t].kind]; }
 
-// A projectile flies in a straight line at constant speed and lands exactly on hitFrame.
-SDL_FPoint shotTarget(int k) { return segPos(SHOTS[k].target, SHOTS[k].hitFrame); }
-int shotLaunch(int k)
+// A projectile flies in a straight line at constant speed and lands exactly on hitFrame:
+// it aims at where its target will be at that frame, and leaves early enough to get there.
+// These never change, so they are computed once (not constexpr: std::hypot is not, in C++20).
+struct ShotPath {
+    SDL_FPoint target;     // landing point
+    int launch;            // frame the projectile leaves the tower
+};
+
+const std::array<ShotPath, SHOT_COUNT>& shotPaths()
 {
-    const Tower& t = TOWERS[SHOTS[k].tower];
-    return SHOTS[k].hitFrame - int(std::ceil(distance(t.pos, shotTarget(k)) / KINDS[t.kind].shotSpeed));
+    static const std::array<ShotPath, SHOT_COUNT> paths = [] {
+        std::array<ShotPath, SHOT_COUNT> p{};
+        for (int k = 0; k < SHOT_COUNT; ++k) {
+            const Tower& t = TOWERS[SHOTS[k].tower];
+            p[k].target = segPos(SHOTS[k].target, SHOTS[k].hitFrame);
+            p[k].launch = SHOTS[k].hitFrame
+                        - int(std::ceil(distance(t.pos, p[k].target) / KINDS[t.kind].shotSpeed));
+        }
+        return p;
+    }();
+    return paths;
 }
+
+SDL_FPoint shotTarget(int k) { return shotPaths()[k].target; }
+int shotLaunch(int k) { return shotPaths()[k].launch; }
 
 struct CursorPose {
     SDL_FPoint pos;
@@ -700,8 +748,12 @@ void drawProjectiles(SDL_Renderer* ren, const Assets& a, int f)
 
 void drawEffects(SDL_Renderer* ren, const Assets& a, int f)
 {
-    for (int s = 0; s < SEG_COUNT; ++s)             // a pop where each layer ended
-        drawEffect(ren, a[TEX_POP], POP_SHEET, segEnd(s), f, segPos(s, segEnd(s)), 72);
+    const int popFrames = POP_SHEET.frames * POP_SHEET.ticksPerFrame;
+    for (int s = 0; s < SEG_COUNT; ++s) {           // a pop where each layer ended
+        const int end = segEnd(s);
+        if (f < end || f >= end + popFrames) continue;   // check the time before computing the position
+        drawEffect(ren, a[TEX_POP], POP_SHEET, end, f, segPos(s, end), 72);
+    }
     for (int k = 0; k < SHOT_COUNT; ++k) {          // a big explosion where each bomb landed
         const float r = kindOf(SHOTS[k].tower).splash;
         if (r > 0) drawEffect(ren, a[TEX_EXPLOSION], EXPLOSION_SHEET, SHOTS[k].hitFrame, f, shotTarget(k), 2 * r);
