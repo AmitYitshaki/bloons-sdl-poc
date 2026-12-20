@@ -699,7 +699,8 @@ struct Sim {
             for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::BLUE});   t += 18; }
             for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::YELLOW}); t += 16; }
             for (int i = 0; i < 8; ++i) { wave.push_back({t, BloonKind::CAMO});   t += 21; }
-            for (int i = 0; i < 5; ++i) { wave.push_back({t, BloonKind::IRON});   t += 25; }
+            wave.push_back({t, BloonKind::IRON});
+            t += 25;
             for (int i = 0; i < 4; ++i) { wave.push_back({t, BloonKind::CAMO});   t += 17; }
         } else if (p == Phase::SUIT_UPGRADE) {
             const int finalTowerBudget = towerSpec(TowerKind::BOAT_CANNON_FAST).cost

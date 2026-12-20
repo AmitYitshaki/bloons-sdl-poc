@@ -6,7 +6,7 @@ Its purpose is to demonstrate the planned **visual design, layout, animations, a
 
 ## Current Behavior
 
-The current mock-up is a **scripted, non-interactive gameplay demonstration** (about 100 seconds at 60 FPS, initially `1280×720` with a `1920×1080` logical canvas). It uses the updated art from the ECS project and plays automatically.
+The current mock-up is a **scripted, non-interactive gameplay demonstration** (about 93 seconds at 60 FPS, initially `1280×720` with a `1920×1080` logical canvas). It uses the updated art from the ECS project and plays automatically.
 
 A keyboard overlay in the lower-left corner highlights the arrow key corresponding to the player's current movement and the space bar when the player jumps. All keys return to their normal appearance when the player stops and lands.
 
@@ -93,12 +93,12 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-DBLOONS_DEBUG_S
 cmake --build build --config Debug --target bloons_sdl_poc
 ```
 
-Frame `1994` jumps directly to the start of Round 2 combat. Frame `4141` starts the final round. To return to the beginning, reconfigure with `-DCMAKE_CXX_FLAGS=""`.
+Frame `1994` jumps directly to the start of Round 2 combat. Frame `3728` starts the final round. To return to the beginning, reconfigure with `-DCMAKE_CXX_FLAGS=""`.
 
 To export individual frames without opening the game window, run the following command from the repository root.
 
 ```powershell
-.\build\bloons_sdl_poc.exe --dump tools/screens 155 750 1540 1700 2400 3680 4141 4700 5732 5900 5950
+.\build\bloons_sdl_poc.exe --dump tools/screens 155 750 1540 1700 2400 3120 3270 3728 4300 5330 5500 5560
 ```
 
 The command saves PNG screenshots and prints the current phase, money, lives, bloon count, pop count, and whether the Zeppelin has burst. On Linux or macOS, use `./build/bloons_sdl_poc` in place of the Windows executable path.
