@@ -5,10 +5,10 @@
 //   1. Map Selection screen (Meadow, Desert, Space) -> player picks Meadow & clicks Play.
 //   2. Round 1: Player character (basic boots) buys a Dart Monkey and Bomb Cannon,
 //      starts the round, moves around and throws darts alongside the towers.
-//   3. Upgrade: Player buys Golden Boots -> faster movement + ability to jump over the path!
+//   3. Upgrade: Player buys Golden Boots and Goggles -> sprint, jump, and target Camo.
 //   4. Round 2: Player buys a Monkey Boat placed inside the water pond, sprints & jumps
 //      over the path while fighting Blue, Yellow, Camo, and Iron bloons.
-//   5. Round 3: Player spends all remaining money on fast/upgraded towers & boats,
+//   5. Round 3: Player buys a Royal Suit and spends remaining money on fast towers & boats,
 //      fights a massive swarm plus a Zeppelin boss that takes many hits and bursts
 //      into dozens of bloons. Overwhelmed, bloons leak to the exit, lives hit 0 -> DEFEAT.
 //
@@ -60,7 +60,7 @@ constexpr SDL_FRect STATS_BOX{PANEL_X + 34.0f, 36.0f, 412.0f, 224.0f};
 constexpr SDL_FRect SHOP_HEADER{PANEL_X + 34.0f, 278.0f, 412.0f, 44.0f};
 constexpr SDL_FRect START_BTN{PANEL_X + 86.0f, 924.0f, 308.0f, 118.0f};
 
-// 2x2 tower shop cards + wide boots upgrade card
+// 2x2 tower shop cards + three equipment cards
 constexpr float CARD_W = 198.0f;
 constexpr float CARD_H = 166.0f;
 constexpr SDL_FRect CARD_RECTS[4] = {
@@ -69,7 +69,11 @@ constexpr SDL_FRect CARD_RECTS[4] = {
     {PANEL_X + 36.0f,  508.0f, CARD_W, CARD_H}, // Monkey Boat (water)
     {PANEL_X + 246.0f, 508.0f, CARD_W, CARD_H}, // Cannon Boat (water)
 };
-constexpr SDL_FRect BOOTS_CARD{PANEL_X + 36.0f, 694.0f, 408.0f, 126.0f};
+constexpr SDL_FRect GEAR_CARDS[3] = {
+    {PANEL_X + 36.0f,  694.0f, 132.0f, 178.0f}, // Boots
+    {PANEL_X + 174.0f, 694.0f, 132.0f, 178.0f}, // Hat
+    {PANEL_X + 312.0f, 694.0f, 132.0f, 178.0f}, // Suit
+};
 
 // Map select layout (logical 1920x1080)
 constexpr SDL_FRect MAP_CARDS[3] = {
@@ -144,6 +148,9 @@ enum Tex {
     TEX_BOOTS_BASIC,
     TEX_BOOTS_GOLDEN,
     TEX_HAT_BASIC,
+    TEX_HAT_GOGGLES,
+    TEX_SUIT_BASIC,
+    TEX_SUIT_ROYAL,
     TEX_CHAR_ARROW,
 
     TEX_BLOON,
@@ -190,6 +197,9 @@ constexpr std::array<const char*, TEX_COUNT> TEX_FILES = {
     "assets/sprites/basic_boots_spritesheet.png",
     "assets/sprites/golden_boots_spritesheet.png",
     "assets/sprites/basic_hat_spritesheet.png",
+    "assets/sprites/leather_hat_spritesheet.png",
+    "assets/sprites/basic_suit_spritesheet.png",
+    "assets/sprites/king_suit_spritesheet.png",
     "assets/sprites/charcter_arrow_spritesheet.png",
 
     "assets/sprites/bloon_base.png",
@@ -436,6 +446,8 @@ constexpr TowerSpec towerSpec(TowerKind k) {
 }
 
 constexpr int BOOTS_UPGRADE_COST = 200;
+constexpr int HAT_UPGRADE_COST = 150;
+constexpr int SUIT_UPGRADE_COST = 250;
 
 struct Bloon {
     BloonKind kind;
@@ -505,6 +517,7 @@ enum class Phase {
     UPGRADE_SHOW,
     R2_SETUP,
     R2_COMBAT,
+    SUIT_UPGRADE,
     R3_SETUP,
     R3_COMBAT,
     DEFEAT,
@@ -515,6 +528,20 @@ struct PlayerWaypoint {
     bool jump;       // true = leap over the path from previous pos to this pos
     int waitFrames;  // pause at waypoint while fighting
 };
+
+// Grass positions alongside the busy sections of Meadow's path.
+constexpr std::array<Vec2, 7> COMBAT_POSTS{{
+    {405, 365}, {405, 610}, {405, 765},
+    {650, 410}, {650, 610}, {650, 770},
+    {890, 610},
+}};
+constexpr std::array<Vec2, 3> JUMP_POSTS{{{405, 610}, {650, 610}, {890, 610}}};
+
+int playerZone(Vec2 pos) {
+    if (pos.x < 517) return 0;
+    if (pos.x < 766) return 1;
+    return 2;
+}
 
 struct PlacementAction {
     int shopSlot;    // 0..3 index in CARD_RECTS
@@ -537,6 +564,8 @@ struct Sim {
     int round = 0; // 1..3 once map starts
     int totalPops = 0;
     bool hasGoldenBoots = false;
+    bool hasGoggles = false;
+    bool hasRoyalSuit = false;
     bool startPressed = false;
     int damageFlash = 0;
     int shakeFrames = 0;
@@ -557,7 +586,6 @@ struct Sim {
 
     // Player character
     Vec2 playerPos{405, 430};
-    Vec2 playerStart{};
     int playerDir = 1; // 0=up, 1=down, 2=right, 3=left
     int playerWalkTick = 0;
     bool playerMoving = false;
@@ -572,6 +600,9 @@ struct Sim {
     std::vector<PlayerWaypoint> route;
     size_t routeIdx = 0;
     int waitTimer = 0;
+    int nextMoveDecision = 0;
+    int combatJumpsRemaining = 0;
+    int immuneTextCooldown = 0;
 
     // Entities
     std::vector<Bloon> bloons;
@@ -607,6 +638,11 @@ struct Sim {
         startPressed = false;
         cursorPressed = false;
         actions.clear();
+        route.clear();
+        routeIdx = 0;
+        waitTimer = 0;
+        nextMoveDecision = frame;
+        combatJumpsRemaining = hasGoldenBoots ? 1 : 0;
 
         if (p == Phase::R1_SETUP) {
             round = 1;
@@ -627,20 +663,12 @@ struct Sim {
             for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::GREEN});  t += 28; }
             for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::YELLOW}); t += 24; }
             for (int i = 0; i < 3; ++i) { wave.push_back({t, BloonKind::BLACK});  t += 36; }
-            route = {
-                {{405, 390}, false, 45},
-                {{405, 580}, false, 55},
-                {{405, 720}, false, 55},
-                {{405, 440}, false, 50},
-            };
-            routeIdx = 0; waitTimer = 0;
         } else if (p == Phase::UPGRADE_SHOW) {
             bannerLine1 = "ROUND 1 COMPLETE!";
             bannerLine2 = "BONUS +$250";
             bannerColor = {255, 225, 95, 255};
             bannerTimer = 85;
             money += 250;
-            route.clear();
         } else if (p == Phase::R2_SETUP) {
             round = 2;
             actions = {
@@ -655,25 +683,19 @@ struct Sim {
             for (int i = 0; i < 10; ++i) { wave.push_back({t, BloonKind::CAMO});   t += 26; }
             for (int i = 0; i < 8; ++i)  { wave.push_back({t, BloonKind::IRON});   t += 34; }
             for (int i = 0; i < 6; ++i)  { wave.push_back({t, BloonKind::CAMO});   t += 20; }
-            // Show off golden boots: fast sprints + jumping RIGHT OVER the path!
-            route = {
-                {{410, 620}, false, 20},
-                {{620, 620}, true,  35}, // jump over V3 path (x=517)!
-                {{645, 490}, false, 30},
-                {{880, 390}, true,  35}, // jump over V4 path (x=766)!
-                {{645, 530}, true,  30}, // jump back over V4!
-                {{410, 560}, true,  30}, // jump back over V3!
-            };
-            routeIdx = 0; waitTimer = 0;
-        } else if (p == Phase::R3_SETUP) {
-            round = 3;
-            // The scripted round bonus makes the five planned purchases total the budget.
-            constexpr int roundBonus = 828;
+        } else if (p == Phase::SUIT_UPGRADE) {
+            // The scripted bonus funds the suit and the five final tower purchases.
+            const int finalTowerBudget = towerSpec(TowerKind::BOAT_CANNON_FAST).cost
+                + towerSpec(TowerKind::BOAT_DART_FAST).cost + 2 * towerSpec(TowerKind::DART_FAST).cost
+                + towerSpec(TowerKind::CANNON_FAST).cost;
+            const int roundBonus = std::max(0, finalTowerBudget + SUIT_UPGRADE_COST - money);
             bannerLine1 = "ROUND 2 COMPLETE!";
             bannerLine2 = "BONUS +$" + std::to_string(roundBonus);
             bannerColor = {255, 225, 95, 255};
             bannerTimer = 75;
             money += roundBonus;
+        } else if (p == Phase::R3_SETUP) {
+            round = 3;
             // Spend EVERYTHING down to $0 on upgraded/fast towers and boats!
             actions = {
                 {3, TowerKind::BOAT_CANNON_FAST, {1130, 645},  35,  95, false},
@@ -701,14 +723,6 @@ struct Sim {
             for (int i = 0; i < 20; ++i) { wave.push_back({t2, BloonKind::IRON,   1.20f}); t2 += 11; }
             for (int i = 0; i < 30; ++i) { wave.push_back({t2, BloonKind::BLACK,  1.28f}); t2 += 7; }
             for (int i = 0; i < 40; ++i) { wave.push_back({t2, BloonKind::RED,    1.45f}); t2 += 5; }
-            route = {
-                {{625, 620}, true,  20},
-                {{880, 390}, true,  25},
-                {{890, 810}, true,  35},
-                {{660, 770}, false, 30},
-                {{410, 620}, true,  25},
-            };
-            routeIdx = 0; waitTimer = 0;
         } else if (p == Phase::DEFEAT) {
             bannerTimer = 0;
             cursorPressed = false;
@@ -750,14 +764,15 @@ struct Sim {
         }
 
         // Release a huge wave of bloons directly onto the path!
-        const int totalChildren = 58;
+        const int totalChildren = 68;
         for (int i = 0; i < totalChildren; ++i) {
             BloonKind ck = BloonKind::YELLOW;
             if (i < 10) ck = BloonKind::IRON;
             else if (i < 22) ck = BloonKind::CAMO;
             else if (i < 34) ck = BloonKind::BLACK;
             else if (i < 46) ck = BloonKind::YELLOW;
-            else ck = BloonKind::BLUE;
+            else if (i < 58) ck = BloonKind::BLUE;
+            else ck = BloonKind::CAMO;
 
             BloonSpec sp = bloonSpec(ck);
             float spread = (static_cast<float>(i) - totalChildren * 0.55f) * 20.0f;
@@ -813,21 +828,81 @@ struct Sim {
         }
     }
 
-    int pickTarget(Vec2 from, float range, bool preferZeppelin = false) const {
+    bool canDamage(BloonKind kind, bool fromPlayer, bool isBomb) const {
+        if (kind == BloonKind::CAMO) return fromPlayer && hasGoggles;
+        if (kind == BloonKind::IRON) return isBomb;
+        return true;
+    }
+
+    float playerRange() const {
+        return hasGoggles ? 420.0f : (hasGoldenBoots ? 340.0f : 285.0f);
+    }
+
+    int pickTarget(Vec2 from, float range, bool fromPlayer, bool isBomb) const {
         int best = -1;
         float bestDist = -1.0f;
         for (size_t i = 0; i < bloons.size(); ++i) {
             const Bloon& b = bloons[i];
-            if (!b.alive) continue;
+            if (!b.alive || !canDamage(b.kind, fromPlayer, isBomb)) continue;
             Vec2 bp = path.sample(b.dist);
             if (dist(from, bp) > range) continue;
-            if (preferZeppelin && b.kind == BloonKind::ZEPPELIN) return static_cast<int>(i);
+            if (b.kind == BloonKind::ZEPPELIN) return static_cast<int>(i);
+            // The player is responsible for Camo, while towers can handle ordinary bloons.
+            if (fromPlayer && b.kind == BloonKind::CAMO) {
+                if (best < 0 || bloons[best].kind != BloonKind::CAMO || b.dist > bestDist) {
+                    bestDist = b.dist;
+                    best = static_cast<int>(i);
+                }
+                continue;
+            }
+            if (fromPlayer && best >= 0 && bloons[best].kind == BloonKind::CAMO) continue;
             if (b.dist > bestDist) {
                 bestDist = b.dist;
                 best = static_cast<int>(i);
             }
         }
         return best;
+    }
+
+    void chooseCombatPosition() {
+        nextMoveDecision = frame + 100;
+        const int zone = playerZone(playerPos);
+        const float range = playerRange();
+        auto score = [&](Vec2 pos) {
+            float result = 0.0f;
+            for (const Bloon& b : bloons) {
+                if (!b.alive || !canDamage(b.kind, true, false)) continue;
+                const float d = dist(pos, path.sample(b.dist));
+                if (d > range) continue;
+                const float weight = b.kind == BloonKind::CAMO ? 4.0f
+                    : (b.kind == BloonKind::ZEPPELIN ? 8.0f : 1.0f);
+                result += weight * (1.0f - 0.65f * d / range);
+            }
+            return result;
+        };
+
+        Vec2 best = playerPos;
+        float bestScore = score(playerPos) + 0.75f;
+        for (Vec2 post : COMBAT_POSTS) {
+            const int difference = std::abs(playerZone(post) - zone);
+            if (difference > 1 || (difference && combatJumpsRemaining == 0)) continue;
+            const float candidateScore = score(post) - dist(playerPos, post) * 0.003f - difference * 2.0f;
+            if (candidateScore > bestScore) {
+                bestScore = candidateScore;
+                best = post;
+            }
+        }
+        if (dist(best, playerPos) < 1.0f) return;
+
+        route.clear();
+        routeIdx = 0;
+        const int destinationZone = playerZone(best);
+        if (destinationZone != zone) {
+            route.push_back({JUMP_POSTS[zone], false, 0});
+            route.push_back({JUMP_POSTS[destinationZone], true, 20});
+            --combatJumpsRemaining;
+        }
+        route.push_back({best, false, 0});
     }
 
     void stepSetupScript(Phase nextPhase, int endFrame) {
@@ -892,6 +967,26 @@ struct Sim {
         }
     }
 
+    bool stepEquipment(int slot, int clickFrame, bool& equipped, int cost,
+                       const char* title, const char* effect) {
+        const Vec2 cardCenter = centerOf(GEAR_CARDS[slot]);
+        cursorPressed = phaseFrame >= clickFrame && phaseFrame < clickFrame + 15;
+        cursorPos = lerp(cursorPos, phaseFrame < clickFrame + 15
+            ? cardCenter : Vec2{PANEL_X + 240.0f, 880.0f}, 0.12f);
+        if (phaseFrame != clickFrame || equipped || money < cost) return false;
+
+        money -= cost;
+        equipped = true;
+        bannerLine1 = title;
+        bannerLine2 = effect;
+        bannerColor = {255, 220, 75, 255};
+        bannerTimer = 110;
+        spawnFx(FxKind::SPARKLE, playerPos, 170.0f, 34, {255, 225, 80, 255});
+        spawnText("-$" + std::to_string(cost), {playerPos.x, playerPos.y - 72},
+                  {255, 235, 95, 255}, 2.4f, 65);
+        return true;
+    }
+
     void stepPlayer() {
         playerMoving = false;
         if (playerShootCd > 0) --playerShootCd;
@@ -918,9 +1013,12 @@ struct Sim {
             return;
         }
 
-        // Patrol along scripted waypoints
-        if (!route.empty()) {
-            const auto& wp = route[routeIdx % route.size()];
+        const bool fighting = phase == Phase::R1_COMBAT || phase == Phase::R2_COMBAT || phase == Phase::R3_COMBAT;
+        if (fighting && routeIdx >= route.size() && frame >= nextMoveDecision) chooseCombatPosition();
+
+        // Finish a deliberate route before selecting a new position near a crowd.
+        if (routeIdx < route.size()) {
+            const auto& wp = route[routeIdx];
             float speed = hasGoldenBoots ? 5.6f : 2.5f;
             if (waitTimer > 0) {
                 --waitTimer;
@@ -938,7 +1036,7 @@ struct Sim {
                 } else if (d <= speed) {
                     playerPos = wp.pos;
                     waitTimer = wp.waitFrames;
-                    routeIdx = (routeIdx + 1) % route.size();
+                    ++routeIdx;
                 } else {
                     Vec2 dir = (wp.pos - playerPos) * (1.0f / d);
                     playerPos = playerPos + dir * speed;
@@ -954,11 +1052,10 @@ struct Sim {
         }
 
         // Player shoots darts at bloons within range during combat
-        if (phase == Phase::R1_COMBAT || phase == Phase::R2_COMBAT || phase == Phase::R3_COMBAT) {
-            float range = hasGoldenBoots ? 340.0f : 285.0f;
-            int cdMax = (phase == Phase::R3_COMBAT) ? 10 : (hasGoldenBoots ? 13 : 19);
+        if (fighting) {
+            const int cdMax = hasRoyalSuit ? 10 : (hasGoldenBoots ? 13 : 19);
             if (playerShootCd <= 0) {
-                int tgt = pickTarget(playerPos, range, true);
+                int tgt = pickTarget(playerPos, playerRange(), true, false);
                 if (tgt >= 0) {
                     Vec2 bp = path.sample(bloons[tgt].dist);
                     Vec2 dir = bp - playerPos;
@@ -968,7 +1065,7 @@ struct Sim {
                     pr.pos = playerPos + dir * 24.0f;
                     pr.vel = dir * 20.0f;
                     pr.radius = 28.0f;
-                    pr.damage = hasGoldenBoots ? 2 : 1;
+                    pr.damage = hasRoyalSuit ? 3 : (hasGoldenBoots ? 2 : 1);
                     pr.fromPlayer = true;
                     pr.life = 45;
                     pr.targetIdx = tgt;
@@ -1003,6 +1100,19 @@ struct Sim {
                 bannerColor = {255, 95, 70, 255};
                 bannerTimer = 95;
             }
+            const bool firstOfKind = std::none_of(wave.begin(), wave.begin() + waveIdx - 1,
+                [&](const SpawnEntry& entry) { return entry.kind == e.kind; });
+            if (phase == Phase::R2_COMBAT && e.kind == BloonKind::CAMO && firstOfKind) {
+                bannerLine1 = "CAMO BLOONS!";
+                bannerLine2 = "PLAYER CAN SEE THEM";
+                bannerColor = {150, 230, 120, 255};
+                bannerTimer = 110;
+            } else if (phase == Phase::R2_COMBAT && e.kind == BloonKind::IRON && firstOfKind) {
+                bannerLine1 = "IRON BLOONS!";
+                bannerLine2 = "BOMBS ONLY";
+                bannerColor = {200, 220, 245, 255};
+                bannerTimer = 110;
+            }
         }
 
         // Move bloons
@@ -1029,7 +1139,7 @@ struct Sim {
             TowerSpec sp = towerSpec(tw.kind);
             if (tw.animTimer > 0) --tw.animTimer;
             if (tw.cd > 0) --tw.cd;
-            int tgt = pickTarget(tw.pos, sp.range, true);
+            int tgt = pickTarget(tw.pos, sp.range, false, sp.splash > 0.0f);
             if (tgt >= 0) {
                 Vec2 bp = path.sample(bloons[tgt].dist);
                 tw.angle = facingDegUp(tw.pos, bp);
@@ -1071,7 +1181,7 @@ struct Sim {
             // Check impact
             int hitIdx = -1;
             for (size_t i = 0; i < bloons.size(); ++i) {
-                if (!bloons[i].alive) continue;
+                if (!bloons[i].alive || (bloons[i].kind == BloonKind::CAMO && !canDamage(bloons[i].kind, pr.fromPlayer, pr.isBomb))) continue;
                 float hitR = bloons[i].kind == BloonKind::ZEPPELIN ? 82.0f : (bloonSpec(bloons[i].kind).size * 0.48f);
                 if (dist(pr.pos, path.sample(bloons[i].dist)) <= hitR + (pr.isBomb ? 18.0f : 14.0f)) {
                     hitIdx = static_cast<int>(i);
@@ -1080,12 +1190,19 @@ struct Sim {
             }
             if (hitIdx >= 0) {
                 pr.life = 0;
+                if (!canDamage(bloons[hitIdx].kind, pr.fromPlayer, pr.isBomb)) {
+                    if (immuneTextCooldown == 0) {
+                        spawnText("IMMUNE", path.sample(bloons[hitIdx].dist), {215, 230, 255, 255}, 1.8f, 38);
+                        immuneTextCooldown = 90;
+                    }
+                    continue;
+                }
                 if (pr.splash > 0.0f) {
                     spawnFx(FxKind::EXPLOSION, pr.pos, pr.splash * 2.0f, 24);
                     // Apply area damage to existing bloons (snapshot size so spawned children aren't insta-wiped)
                     const size_t n = bloons.size();
                     for (size_t i = 0; i < n; ++i) {
-                        if (!bloons[i].alive) continue;
+                        if (!bloons[i].alive || !canDamage(bloons[i].kind, pr.fromPlayer, pr.isBomb)) continue;
                         float rad = pr.splash + (bloons[i].kind == BloonKind::ZEPPELIN ? 65.0f : 16.0f);
                         if (dist(pr.pos, path.sample(bloons[i].dist)) <= rad) {
                             bloons[i].hp -= pr.damage;
@@ -1121,7 +1238,7 @@ struct Sim {
         // Check wave completion for Rounds 1 and 2
         if (waveIdx >= wave.size() && bloons.empty()) {
             if (phase == Phase::R1_COMBAT) enterPhase(Phase::UPGRADE_SHOW);
-            else if (phase == Phase::R2_COMBAT) enterPhase(Phase::R3_SETUP);
+            else if (phase == Phase::R2_COMBAT) enterPhase(Phase::SUIT_UPGRADE);
         }
     }
 
@@ -1131,6 +1248,7 @@ struct Sim {
         if (bannerTimer > 0) --bannerTimer;
         if (damageFlash > 0) --damageFlash;
         if (shakeFrames > 0) --shakeFrames;
+        if (immuneTextCooldown > 0) --immuneTextCooldown;
 
         // Update FX and floating texts
         for (Fx& fx : fxs) ++fx.age;
@@ -1182,35 +1300,20 @@ struct Sim {
                 stepCombat();
                 break;
             case Phase::UPGRADE_SHOW: {
-                Vec2 bootsBtn = centerOf(BOOTS_CARD);
-                if (phaseFrame < 50) {
-                    cursorPos = lerp(cursorPos, bootsBtn, 0.12f);
-                    cursorPressed = false;
-                } else if (phaseFrame == 60) {
-                    cursorPressed = true;
-                    hasGoldenBoots = true;
-                    money = std::max(0, money - BOOTS_UPGRADE_COST);
-                    bannerLine1 = "GOLDEN BOOTS UNLOCKED!";
-                    bannerLine2 = "SPEED 2X + PATH JUMP!";
-                    bannerColor = {255, 220, 75, 255};
-                    bannerTimer = 110;
-                    spawnFx(FxKind::SPARKLE, playerPos, 170.0f, 34, {255, 225, 80, 255});
-                    spawnText("SPEED UP!", {playerPos.x, playerPos.y - 72}, {255, 235, 95, 255}, 2.4f, 65);
-                    // Queue a dramatic showcase sprint + path jump right after equipping!
-                    route = {
-                        {{420, 620}, false, 10},
-                        {{635, 620}, true,  25}, // JUMP RIGHT OVER V3 PATH!
-                        {{635, 490}, false, 20},
-                    };
-                    routeIdx = 0; waitTimer = 0;
-                } else if (phaseFrame < 75) {
-                    cursorPressed = true;
+                if (phaseFrame < 170) {
+                    if (stepEquipment(0, 60, hasGoldenBoots, BOOTS_UPGRADE_COST,
+                                      "GOLDEN BOOTS UNLOCKED!", "SPEED 2X + PATH JUMP!")) {
+                        // One showcase jump, then stay on the other side until combat.
+                        route = {{JUMP_POSTS[0], false, 8}, {JUMP_POSTS[1], true, 0}};
+                        routeIdx = 0;
+                        waitTimer = 0;
+                    }
                 } else {
-                    cursorPressed = false;
-                    cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.06f);
+                    stepEquipment(1, 230, hasGoggles, HAT_UPGRADE_COST,
+                                  "GOGGLES EQUIPPED!", "CAMO VISION + RANGE");
                 }
                 stepPlayer();
-                if (phaseFrame >= 210) enterPhase(Phase::R2_SETUP);
+                if (phaseFrame >= 345) enterPhase(Phase::R2_SETUP);
                 break;
             }
             case Phase::R2_SETUP:
@@ -1222,6 +1325,12 @@ struct Sim {
                 cursorPressed = false;
                 stepPlayer();
                 stepCombat();
+                break;
+            case Phase::SUIT_UPGRADE:
+                stepEquipment(2, 80, hasRoyalSuit, SUIT_UPGRADE_COST,
+                              "ROYAL SUIT EQUIPPED!", "STRONGER + FASTER DARTS");
+                stepPlayer();
+                if (phaseFrame >= 195) enterPhase(Phase::R3_SETUP);
                 break;
             case Phase::R3_SETUP:
                 stepPlayer();
@@ -1481,9 +1590,10 @@ void drawPlayer(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
     Vec2 drawPos{sim.playerPos.x, sim.playerPos.y - sim.jumpZ};
     SDL_FRect dst = centered(drawPos, 214.0f, 120.0f);
 
-    // Body + hat + boots (all share identical 4x4 cell alignment)
+    // Body and equipped clothing share identical 4x4 cell alignment.
     SDL_RenderTexture(ren, a[TEX_CHAR_BODY], &src, &dst);
-    SDL_RenderTexture(ren, a[TEX_HAT_BASIC], &src, &dst);
+    SDL_RenderTexture(ren, a[sim.hasRoyalSuit ? TEX_SUIT_ROYAL : TEX_SUIT_BASIC], &src, &dst);
+    SDL_RenderTexture(ren, a[sim.hasGoggles ? TEX_HAT_GOGGLES : TEX_HAT_BASIC], &src, &dst);
     SDL_RenderTexture(ren, a[sim.hasGoldenBoots ? TEX_BOOTS_GOLDEN : TEX_BOOTS_BASIC], &src, &dst);
     if (sim.playerShootAnim > 0) {
         SDL_RenderTexture(ren, a[TEX_CHAR_ARROW], &src, &dst);
@@ -1586,22 +1696,33 @@ void drawSidebar(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
         drawTextCentered(ren, r.x + r.w * 0.5f, r.y + 134, ("$" + std::to_string(sp.cost)).c_str(), 1.8f, {115, 65, 18, 255}, false);
     }
 
-    // Boots Upgrade card
-    SDL_RenderTexture(ren, a[TEX_SHOP_CARD], nullptr, &BOOTS_CARD);
-    SDL_FRect bsrc{0, 378.0f, 672.0f, 378.0f}; // facing down
-    SDL_FRect bicon = centered({BOOTS_CARD.x + 76, BOOTS_CARD.y + 56}, 178, 100);
-    SDL_RenderTexture(ren, a[sim.hasGoldenBoots ? TEX_BOOTS_GOLDEN : TEX_BOOTS_BASIC], &bsrc, &bicon);
-    drawText(ren, BOOTS_CARD.x + 144, BOOTS_CARD.y + 22,
-             sim.hasGoldenBoots ? "GOLDEN BOOTS" : "UPGRADE BOOTS", 2.0f, {70, 38, 16, 255}, false);
-    drawText(ren, BOOTS_CARD.x + 144, BOOTS_CARD.y + 52,
-             sim.hasGoldenBoots ? "EQUIPPED!" : "SPEED 2X + JUMP", 1.8f,
-             sim.hasGoldenBoots ? SDL_Color{35, 125, 40, 255} : SDL_Color{165, 75, 15, 255}, false);
-    drawText(ren, BOOTS_CARD.x + 144, BOOTS_CARD.y + 82,
-             sim.hasGoldenBoots ? "ACTIVE" : "$200", 2.0f, {95, 55, 18, 255}, false);
-
-    // Highlight Boots card when about to upgrade
-    if (sim.phase == Phase::UPGRADE_SHOW && !sim.hasGoldenBoots) {
-        strokeRect(ren, BOOTS_CARD, {255, 215, 60, 255}, 6.0f);
+    // Equipment cards preview the item being purchased and show its effect.
+    const Tex gearIcons[] = {TEX_BOOTS_GOLDEN, TEX_HAT_GOGGLES, TEX_SUIT_ROYAL};
+    const char* gearNames[] = {"BOOTS", "HAT", "SUIT"};
+    const char* gearEffects[] = {"2X + JUMP", "CAMO VISION", "DAMAGE +"};
+    const int gearCosts[] = {BOOTS_UPGRADE_COST, HAT_UPGRADE_COST, SUIT_UPGRADE_COST};
+    const bool gearOwned[] = {sim.hasGoldenBoots, sim.hasGoggles, sim.hasRoyalSuit};
+    const SDL_FRect gearSources[] = {
+        {200, 378 + 235, 280, 143},
+        {195, 378 + 25, 280, 245},
+        {185, 378 + 195, 300, 180},
+    };
+    const int activeGear = sim.phase == Phase::UPGRADE_SHOW ? (sim.phaseFrame < 170 ? 0 : 1)
+        : (sim.phase == Phase::SUIT_UPGRADE ? 2 : -1);
+    for (int i = 0; i < 3; ++i) {
+        const SDL_FRect card = GEAR_CARDS[i];
+        const float cx = card.x + card.w * 0.5f;
+        SDL_RenderTexture(ren, a[TEX_SHOP_CARD], nullptr, &card);
+        drawTextCentered(ren, cx, card.y + 14, gearNames[i], 1.8f, {70, 38, 16, 255}, false);
+        const SDL_FRect src = gearSources[i];
+        const float iconScale = std::min(108.0f / src.w, 87.0f / src.h);
+        const SDL_FRect icon = centered({cx, card.y + 72}, src.w * iconScale, src.h * iconScale);
+        SDL_RenderTexture(ren, a[gearIcons[i]], &src, &icon);
+        drawTextCentered(ren, cx, card.y + 121, gearEffects[i], 1.25f, {115, 65, 18, 255}, false);
+        std::string status = gearOwned[i] ? "EQUIPPED" : "$" + std::to_string(gearCosts[i]);
+        drawTextCentered(ren, cx, card.y + 144, status.c_str(), 1.5f,
+                         gearOwned[i] ? SDL_Color{35, 125, 40, 255} : SDL_Color{95, 55, 18, 255}, false);
+        if (activeGear == i) strokeRect(ren, card, {255, 215, 60, 255}, 5.0f);
     }
 
     // Start button
