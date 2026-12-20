@@ -8,6 +8,8 @@ Its purpose is to demonstrate the planned **visual design, layout, animations, a
 
 The current mock-up is a **scripted, non-interactive gameplay demonstration** (about 125 seconds at 60 FPS, initially `1280×720` with a `1920×1080` logical canvas). It uses the updated art from the ECS project and plays automatically.
 
+A keyboard overlay in the lower-left corner highlights the arrow key corresponding to the player's current movement and the space bar when the player jumps. All keys return to their normal appearance when the player stops and lands.
+
 - **Map selection.** The cursor previews Meadow, Desert, and Space, selects Meadow, and presses Play.
 - **Round 1.** The player places a Dart Monkey and a Bomb Cannon, moves around the map, and fires darts alongside the towers.
 - **Upgrade.** The player buys Golden Boots for faster movement and path jumps, then a hat with goggles to detect Camo bloons and increase attack range.

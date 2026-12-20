@@ -143,6 +143,8 @@ enum Tex {
     TEX_BTN_PLAY,
     TEX_DIM,
     TEX_DIGITS,
+    TEX_KEYBOARD_ARROWS,
+    TEX_SPACE_BAR,
 
     TEX_CHAR_BODY,
     TEX_BOOTS_BASIC,
@@ -192,6 +194,8 @@ constexpr std::array<const char*, TEX_COUNT> TEX_FILES = {
     "assets/ui/ui_dialog_play.png",
     "assets/ui/ui_dialog_dim.png",
     "assets/fonts/font_digits_sheet.png",
+    "assets/sprites/keyboard_arrow_spritesheet.png",
+    "assets/sprites/space_bar_jump_spritsheet.jpeg",
 
     "assets/sprites/user_charcter_spritesheet.png",
     "assets/sprites/basic_boots_spritesheet.png",
@@ -523,6 +527,17 @@ enum class Phase {
     DEFEAT,
 };
 
+// Matches the keyboard sheet's five frames, ordered from left to right.
+enum class MovementInput { Idle, Up, Down, Left, Right };
+
+MovementInput movementInputFor(Vec2 displacement) {
+    if (len(displacement) < 0.001f) return MovementInput::Idle;
+    if (std::fabs(displacement.x) >= std::fabs(displacement.y)) {
+        return displacement.x > 0.0f ? MovementInput::Right : MovementInput::Left;
+    }
+    return displacement.y > 0.0f ? MovementInput::Down : MovementInput::Up;
+}
+
 struct PlayerWaypoint {
     Vec2 pos;
     bool jump;       // true = leap over the path from previous pos to this pos
@@ -587,6 +602,7 @@ struct Sim {
     // Player character
     Vec2 playerPos{405, 430};
     int playerDir = 1; // 0=up, 1=down, 2=right, 3=left
+    MovementInput movementInput = MovementInput::Idle;
     int playerWalkTick = 0;
     bool playerMoving = false;
     int playerShootCd = 0;
@@ -1243,6 +1259,8 @@ struct Sim {
     }
 
     void step() {
+        const Vec2 previousPlayerPos = playerPos;
+        const Phase previousPhase = phase;
         ++frame;
         ++phaseFrame;
         if (bannerTimer > 0) --bannerTimer;
@@ -1346,6 +1364,10 @@ struct Sim {
                 // Hold cleanly on defeat screen
                 break;
         }
+
+        // Movement and shooting direction can differ. Show input from actual displacement.
+        movementInput = previousPhase == Phase::MAP_SELECT || phase == Phase::DEFEAT
+            ? MovementInput::Idle : movementInputFor(playerPos - previousPlayerPos);
     }
 };
 
@@ -1783,6 +1805,57 @@ void drawBanners(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
     }
 }
 
+void drawSpaceBar(SDL_Renderer* ren, SDL_Texture* texture, bool pressed) {
+    const SDL_FRect src = pressed ? SDL_FRect{1469, 549, 996, 418}
+                                  : SDL_FRect{229, 562, 984, 392};
+    const SDL_FRect dst{232.0f, 995.0f, 156.0f, 62.0f};
+    const float radius = pressed ? 12.0f : 11.0f;
+
+    // The JPEG has an opaque white background. Clip its corners to the key's silhouette.
+    constexpr int cornerSteps = 6;
+    constexpr int perimeter = 4 * (cornerSteps + 1);
+    constexpr SDL_FColor white{1, 1, 1, 1};
+    std::array<SDL_Vertex, perimeter + 1> vertices{};
+    std::array<int, perimeter * 3> indices{};
+    auto vertexAt = [&](float x, float y) {
+        const float u = (src.x + (x - dst.x) / dst.w * src.w) / 2688.0f;
+        const float v = (src.y + (y - dst.y) / dst.h * src.h) / 1512.0f;
+        return SDL_Vertex{{x, y}, white, {u, v}};
+    };
+    vertices[0] = vertexAt(dst.x + dst.w * 0.5f, dst.y + dst.h * 0.5f);
+    const std::array<Vec2, 4> corners{{
+        {dst.x + dst.w - radius, dst.y + radius},
+        {dst.x + dst.w - radius, dst.y + dst.h - radius},
+        {dst.x + radius, dst.y + dst.h - radius},
+        {dst.x + radius, dst.y + radius},
+    }};
+    int index = 1;
+    for (int corner = 0; corner < 4; ++corner) {
+        for (int step = 0; step <= cornerSteps; ++step) {
+            const float angle = (corner - 1 + float(step) / cornerSteps) * PI_F * 0.5f;
+            vertices[index++] = vertexAt(corners[corner].x + std::cos(angle) * radius,
+                                         corners[corner].y + std::sin(angle) * radius);
+        }
+    }
+    for (int i = 0; i < perimeter; ++i) {
+        indices[3 * i] = 0;
+        indices[3 * i + 1] = i + 1;
+        indices[3 * i + 2] = (i + 1) % perimeter + 1;
+    }
+    SDL_RenderGeometry(ren, texture, vertices.data(), static_cast<int>(vertices.size()),
+                       indices.data(), static_cast<int>(indices.size()));
+    drawTextCentered(ren, dst.x + dst.w * 0.5f, dst.y - 20.0f, "SPACE / JUMP", 1.25f);
+}
+
+void drawKeyboardOverlay(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    // Each group contains all four keys, with one highlighted in the active frames.
+    const float frameX = 22.0f + 532.0f * static_cast<int>(sim.movementInput);
+    const SDL_FRect src{frameX, 575.0f, 520.0f, 360.0f};
+    const SDL_FRect dst{22.0f, 928.0f, 202.2f, 140.0f};
+    SDL_RenderTexture(ren, a[TEX_KEYBOARD_ARROWS], &src, &dst);
+    drawSpaceBar(ren, a[TEX_SPACE_BAR], sim.playerJumping);
+}
+
 void draw(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
     SDL_SetRenderDrawColor(ren, 18, 12, 8, 255);
     SDL_RenderClear(ren);
@@ -1815,6 +1888,7 @@ void draw(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
     }
 
     drawSidebar(ren, a, sim);
+    if (sim.phase != Phase::DEFEAT) drawKeyboardOverlay(ren, a, sim);
     drawBanners(ren, a, sim);
     drawGhostAndCursor(ren, a, sim);
 
