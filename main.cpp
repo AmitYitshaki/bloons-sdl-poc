@@ -8,9 +8,10 @@
 //   3. Upgrade: Player buys Golden Boots and Goggles -> sprint, jump, and target Camo.
 //   4. Round 2: Player buys a Monkey Boat placed inside the water pond, sprints & jumps
 //      over the path while fighting Blue, Yellow, Camo, and Iron bloons.
-//   5. Round 3: Player buys a Royal Suit and spends remaining money on fast towers & boats,
-//      fights a massive swarm plus a Zeppelin boss that takes many hits and bursts
-//      into dozens of bloons. Overwhelmed, bloons leak to the exit, lives hit 0 -> DEFEAT.
+//   5. Round 3: Player buys a Royal Suit and reinforces the defenses, pursues a lone
+//      Zeppelin alongside the towers, and clears the round.
+//   6. Round 4: Player spends the remaining money, fights a slow Zeppelin and a massive
+//      swarm. The Zeppelin bursts into more bloons, overwhelming the defenses -> DEFEAT.
 //
 // Optional CLI for automated visual verification:
 //   bloons_sdl_poc --dump <out_dir> <frame1> <frame2> ...
@@ -413,7 +414,7 @@ constexpr BloonSpec bloonSpec(BloonKind k) {
         case BloonKind::BLACK:    return {  1, 3.0f, 48.0f,  6,  5, { 48,  48,  58, 255}};
         case BloonKind::CAMO:     return {  2, 3.4f, 56.0f,  8,  6, {255, 255, 255, 255}};
         case BloonKind::IRON:     return {  4, 2.5f, 58.0f, 12,  8, {255, 255, 255, 255}};
-        case BloonKind::ZEPPELIN: return {350, 3.2f, 220.0f, 120, 60, {255, 255, 255, 255}};
+        case BloonKind::ZEPPELIN: return {550, 2.3f, 220.0f, 120, 60, {255, 255, 255, 255}};
     }
     return {1, 2.0f, 44.0f, 1, 1, {255, 255, 255, 255}};
 }
@@ -524,8 +525,12 @@ enum class Phase {
     SUIT_UPGRADE,
     R3_SETUP,
     R3_COMBAT,
+    R4_SETUP,
+    R4_COMBAT,
     DEFEAT,
 };
+
+constexpr int TOTAL_ROUNDS = 4;
 
 // Matches the keyboard sheet's five frames, ordered from left to right.
 enum class MovementInput { Idle, Up, Down, Left, Right };
@@ -545,9 +550,9 @@ struct PlayerWaypoint {
 };
 
 // Grass positions alongside the busy sections of Meadow's path.
-constexpr std::array<Vec2, 7> COMBAT_POSTS{{
-    {405, 365}, {405, 610}, {405, 765},
-    {650, 410}, {650, 610}, {650, 770},
+constexpr std::array<Vec2, 10> COMBAT_POSTS{{
+    {405, 260}, {405, 365}, {405, 510}, {405, 610}, {405, 765},
+    {650, 410}, {650, 520}, {650, 610}, {650, 770},
     {890, 610},
 }};
 constexpr std::array<Vec2, 3> JUMP_POSTS{{{405, 610}, {650, 610}, {890, 610}}};
@@ -576,7 +581,7 @@ struct Sim {
 
     int money = 700;
     int lives = 100;
-    int round = 0; // 1..3 once map starts
+    int round = 0; // 1..4 once map starts
     int totalPops = 0;
     bool hasGoldenBoots = false;
     bool hasGoggles = false;
@@ -658,7 +663,7 @@ struct Sim {
         routeIdx = 0;
         waitTimer = 0;
         nextMoveDecision = frame;
-        combatJumpsRemaining = hasGoldenBoots ? 1 : 0;
+        combatJumpsRemaining = p == Phase::R3_COMBAT ? 2 : (hasGoldenBoots ? 1 : 0);
 
         if (p == Phase::R1_SETUP) {
             round = 1;
@@ -700,11 +705,7 @@ struct Sim {
             for (int i = 0; i < 8; ++i)  { wave.push_back({t, BloonKind::IRON});   t += 34; }
             for (int i = 0; i < 6; ++i)  { wave.push_back({t, BloonKind::CAMO});   t += 20; }
         } else if (p == Phase::SUIT_UPGRADE) {
-            // The scripted bonus funds the suit and the five final tower purchases.
-            const int finalTowerBudget = towerSpec(TowerKind::BOAT_CANNON_FAST).cost
-                + towerSpec(TowerKind::BOAT_DART_FAST).cost + 2 * towerSpec(TowerKind::DART_FAST).cost
-                + towerSpec(TowerKind::CANNON_FAST).cost;
-            const int roundBonus = std::max(0, finalTowerBudget + SUIT_UPGRADE_COST - money);
+            constexpr int roundBonus = 450;
             bannerLine1 = "ROUND 2 COMPLETE!";
             bannerLine2 = "BONUS +$" + std::to_string(roundBonus);
             bannerColor = {255, 225, 95, 255};
@@ -712,15 +713,36 @@ struct Sim {
             money += roundBonus;
         } else if (p == Phase::R3_SETUP) {
             round = 3;
-            // Spend EVERYTHING down to $0 on upgraded/fast towers and boats!
             actions = {
-                {3, TowerKind::BOAT_CANNON_FAST, {1130, 645},  35,  95, false},
-                {2, TowerKind::BOAT_DART_FAST,   { 880, 492}, 105, 160, false},
-                {0, TowerKind::DART_FAST,        { 410, 560}, 170, 215, false},
-                {1, TowerKind::CANNON_FAST,      { 635, 620}, 225, 270, false},
-                {0, TowerKind::DART_FAST,        { 665, 795}, 280, 325, false},
+                {0, TowerKind::DART_FAST,        { 410, 560},  25,  90, false},
+                {1, TowerKind::CANNON_FAST,      { 635, 620}, 105, 170, false},
             };
         } else if (p == Phase::R3_COMBAT) {
+            wave.clear();
+            waveIdx = 0;
+            zeppelinAnnounced = false;
+            zeppelinPopped = false;
+            bannerLine1 = "ROUND 3: ZEPPELIN";
+            bannerLine2 = "FOLLOW THE BOSS!";
+            bannerColor = {255, 225, 95, 255};
+            bannerTimer = 120;
+            wave.push_back({35, BloonKind::ZEPPELIN});
+        } else if (p == Phase::R4_SETUP) {
+            round = TOTAL_ROUNDS;
+            actions = {
+                {3, TowerKind::BOAT_CANNON_FAST, {1130, 645},  95, 155, false},
+                {2, TowerKind::BOAT_DART_FAST,   { 880, 492}, 165, 225, false},
+                {0, TowerKind::DART_FAST,        { 665, 795}, 235, 295, false},
+            };
+            int finalTowerBudget = 0;
+            for (const PlacementAction& action : actions) finalTowerBudget += towerSpec(action.kind).cost;
+            const int roundBonus = std::max(0, finalTowerBudget - money);
+            money += roundBonus;
+            bannerLine1 = "ROUND 3 COMPLETE!";
+            bannerLine2 = roundBonus > 0 ? "BONUS +$" + std::to_string(roundBonus) : "FINAL ROUND AHEAD";
+            bannerColor = {255, 225, 95, 255};
+            bannerTimer = 90;
+        } else if (p == Phase::R4_COMBAT) {
             wave.clear();
             waveIdx = 0;
             zeppelinAnnounced = false;
@@ -769,7 +791,7 @@ struct Sim {
         zeppelinPopped = true;
         shakeFrames = 26;
         bannerLine1 = "ZEPPELIN POPPED!";
-        bannerLine2 = "SWARM INCOMING!";
+        bannerLine2 = phase == Phase::R3_COMBAT ? "ROUND 3 CLEAR!" : "SWARM INCOMING!";
         bannerColor = {255, 110, 75, 255};
         bannerTimer = 110;
 
@@ -778,6 +800,9 @@ struct Sim {
             Vec2 off{rng.range(-85, 85), rng.range(-55, 55)};
             spawnFx(FxKind::EXPLOSION, pos + off, rng.range(160, 250), 36);
         }
+
+        // Round 3 is a duel. The final Zeppelin releases the full swarm.
+        if (phase == Phase::R3_COMBAT) return;
 
         // Release a huge wave of bloons directly onto the path!
         const int totalChildren = 68;
@@ -881,7 +906,7 @@ struct Sim {
     }
 
     void chooseCombatPosition() {
-        nextMoveDecision = frame + 100;
+        nextMoveDecision = frame + 65;
         const int zone = playerZone(playerPos);
         const float range = playerRange();
         auto score = [&](Vec2 pos) {
@@ -892,17 +917,17 @@ struct Sim {
                 if (d > range) continue;
                 const float weight = b.kind == BloonKind::CAMO ? 4.0f
                     : (b.kind == BloonKind::ZEPPELIN ? 8.0f : 1.0f);
-                result += weight * (1.0f - 0.65f * d / range);
+                result += weight * (1.0f - 0.9f * d / range);
             }
             return result;
         };
 
         Vec2 best = playerPos;
-        float bestScore = score(playerPos) + 0.75f;
+        float bestScore = score(playerPos) + 0.3f;
         for (Vec2 post : COMBAT_POSTS) {
             const int difference = std::abs(playerZone(post) - zone);
             if (difference > 1 || (difference && combatJumpsRemaining == 0)) continue;
-            const float candidateScore = score(post) - dist(playerPos, post) * 0.003f - difference * 2.0f;
+            const float candidateScore = score(post) - dist(playerPos, post) * 0.0015f - difference * 1.8f;
             if (candidateScore > bestScore) {
                 bestScore = candidateScore;
                 best = post;
@@ -1029,7 +1054,8 @@ struct Sim {
             return;
         }
 
-        const bool fighting = phase == Phase::R1_COMBAT || phase == Phase::R2_COMBAT || phase == Phase::R3_COMBAT;
+        const bool fighting = phase == Phase::R1_COMBAT || phase == Phase::R2_COMBAT ||
+            phase == Phase::R3_COMBAT || phase == Phase::R4_COMBAT;
         if (fighting && routeIdx >= route.size() && frame >= nextMoveDecision) chooseCombatPosition();
 
         // Finish a deliberate route before selecting a new position near a crowd.
@@ -1112,7 +1138,7 @@ struct Sim {
             if (e.kind == BloonKind::ZEPPELIN && !zeppelinAnnounced) {
                 zeppelinAnnounced = true;
                 bannerLine1 = "WARNING: ZEPPELIN!";
-                bannerLine2 = "FOCUS FIRE!";
+                bannerLine2 = phase == Phase::R3_COMBAT ? "FOLLOW THE BOSS!" : "FOCUS FIRE!";
                 bannerColor = {255, 95, 70, 255};
                 bannerTimer = 95;
             }
@@ -1251,10 +1277,11 @@ struct Sim {
         }
         projs.erase(std::remove_if(projs.begin(), projs.end(), [](const Projectile& p) { return p.life <= 0; }), projs.end());
 
-        // Check wave completion for Rounds 1 and 2
+        // Let the third-round boss explosion and victory banner play before setting up Round 4.
         if (waveIdx >= wave.size() && bloons.empty()) {
             if (phase == Phase::R1_COMBAT) enterPhase(Phase::UPGRADE_SHOW);
             else if (phase == Phase::R2_COMBAT) enterPhase(Phase::SUIT_UPGRADE);
+            else if (phase == Phase::R3_COMBAT && bannerTimer == 0) enterPhase(Phase::R4_SETUP);
         }
     }
 
@@ -1352,9 +1379,19 @@ struct Sim {
                 break;
             case Phase::R3_SETUP:
                 stepPlayer();
-                stepSetupScript(Phase::R3_COMBAT, 385);
+                stepSetupScript(Phase::R3_COMBAT, 225);
                 break;
             case Phase::R3_COMBAT:
+                cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.08f);
+                cursorPressed = false;
+                stepPlayer();
+                stepCombat();
+                break;
+            case Phase::R4_SETUP:
+                stepPlayer();
+                stepSetupScript(Phase::R4_COMBAT, 355);
+                break;
+            case Phase::R4_COMBAT:
                 cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.08f);
                 cursorPressed = false;
                 stepPlayer();
@@ -1691,18 +1728,18 @@ void drawSidebar(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
 
     SDL_FRect flag{STATS_BOX.x + 28, STATS_BOX.y + 144, 46, 46};
     SDL_RenderTexture(ren, a[TEX_ICON_ROUND], nullptr, &flag);
-    drawDigits(ren, a, flag.x + 56, flag.y + 2, std::to_string(std::max(1, sim.round)) + "/3", 42.0f);
+    drawDigits(ren, a, flag.x + 56, flag.y + 2, std::to_string(std::max(1, sim.round)) + "/" + std::to_string(TOTAL_ROUNDS), 42.0f);
 
     // Shop header
     drawTextCentered(ren, PANEL_X + PANEL_W * 0.5f, SHOP_HEADER.y + 8, "SHOP", 3.0f, {255, 232, 165, 255});
 
     // 4 shop slots (switch to FAST variants in Round 3!)
-    const bool r3 = (sim.phase == Phase::R3_SETUP || sim.phase == Phase::R3_COMBAT || sim.phase == Phase::DEFEAT);
+    const bool fastTowers = sim.round >= 3;
     const TowerKind slots[4] = {
-        r3 ? TowerKind::DART_FAST        : TowerKind::DART,
-        r3 ? TowerKind::CANNON_FAST      : TowerKind::CANNON,
-        r3 ? TowerKind::BOAT_DART_FAST   : TowerKind::BOAT_DART,
-        r3 ? TowerKind::BOAT_CANNON_FAST : TowerKind::BOAT_CANNON,
+        fastTowers ? TowerKind::DART_FAST        : TowerKind::DART,
+        fastTowers ? TowerKind::CANNON_FAST      : TowerKind::CANNON,
+        fastTowers ? TowerKind::BOAT_DART_FAST   : TowerKind::BOAT_DART,
+        fastTowers ? TowerKind::BOAT_CANNON_FAST : TowerKind::BOAT_CANNON,
     };
 
     for (int i = 0; i < 4; ++i) {
@@ -1785,7 +1822,8 @@ void drawBanners(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
         SDL_FRect ban = centered({MAP_W * 0.5f, LOGICAL_H * 0.44f}, 820, 274);
         SDL_RenderTexture(ren, a[TEX_BANNER_DEFEAT], nullptr, &ban);
         drawTextCentered(ren, MAP_W * 0.5f, ban.y + ban.h + 26.0f,
-                         ("ROUND 3/3   POPS: " + std::to_string(sim.totalPops) + "   LIVES: 0").c_str(),
+                         ("ROUND " + std::to_string(sim.round) + "/" + std::to_string(TOTAL_ROUNDS)
+                          + "   POPS: " + std::to_string(sim.totalPops) + "   LIVES: 0").c_str(),
                          2.8f, {255, 215, 195, 255});
         drawTextCentered(ren, MAP_W * 0.5f, ban.y + ban.h + 72.0f,
                          "PRESS R TO REPLAY  |  ESC TO QUIT", 2.0f, {235, 210, 190, 220});
