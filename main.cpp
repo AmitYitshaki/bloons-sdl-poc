@@ -1,449 +1,232 @@
-// Bloons TD — SDL3 mock-up (assignment 2, part 2)
+// Bloons TD — SDL3 Mock-up (Upgraded Scene with New Assets)
 //
-// A scripted, hard-coded scene: no game logic and no user input.
-// Everything on screen is a pure function of the frame counter: the script lives in
-// constant tables, and draw(frame) asks them "where is everything right now?".
-// Nothing accumulates between frames, so any frame can be drawn on its own.
+// A deterministic, scripted demo showcasing planned visuals
+// and gameplay flow for the course project:
+//   1. Map Selection screen (Meadow, Desert, Space) -> player picks Meadow & clicks Play.
+//   2. Round 1: Player character (basic boots) buys a Dart Monkey and Bomb Cannon,
+//      starts the round, moves around and throws darts alongside the towers.
+//   3. Upgrade: Player buys Golden Boots -> faster movement + ability to jump over the path!
+//   4. Round 2: Player buys a Monkey Boat placed inside the water pond, sprints & jumps
+//      over the path while fighting Blue, Yellow, Camo, and Iron bloons.
+//   5. Round 3: Player spends all remaining money on fast/upgraded towers & boats,
+//      fights a massive swarm plus a Zeppelin boss that takes many hits and bursts
+//      into dozens of bloons. Overwhelmed, bloons leak to the exit, lives hit 0 -> DEFEAT.
 //
-// Scene (~29 s):
-//   Round 1 - the player buys a Dart Monkey and a Bomb Cannon and presses Start.
-//             2 red, 2 blue and 2 yellow bloons are popped. Round bonus +$100.
-//   Round 2 - the player buys a second monkey and presses Start again.
-//             4 black bloons: each splits into 4 yellows -> 8 blues -> 8 reds,
-//             and the cannon clears every generation with one area bomb.
-// Every hit pops one layer and pays $1. No bloon escapes.
+// Optional CLI for automated visual verification:
+//   bloons_sdl_poc --dump <out_dir> <frame1> <frame2> ...
 
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
+#include <string>
+#include <vector>
 
-// Everything except main() has internal linkage, so the names cannot clash with
-// other .cpp files compiled into the same course project (mm.cpp, branch.cpp).
 namespace {
 
 // ============================================================================
-// 1. Screen, timing and layout
+// 1. Constants & Layout (1920x1080 logical canvas, 1280x720 initial window)
 // ============================================================================
 
-constexpr int SCREEN_W = 1280;
-constexpr int SCREEN_H = 720;
-constexpr Uint64 FRAME_MS = 1000 / 60;            // ~60 FPS
+constexpr int LOGICAL_W = 1920;
+constexpr int LOGICAL_H = 1080;
+constexpr int MAP_W     = 1440;
+constexpr int MAP_H     = 1080;
+constexpr int PANEL_X   = MAP_W;
+constexpr int PANEL_W   = LOGICAL_W - MAP_W; // 480
 
-#ifdef BLOONS_DEBUG_START_FRAME                    // e.g. -DBLOONS_DEBUG_START_FRAME=1100
+constexpr int WIN_W = 1280;
+constexpr int WIN_H = 720;
+constexpr Uint64 FRAME_MS = 1000 / 60;
+constexpr float PI_F = 3.14159265358979323846f;
+
+#ifdef BLOONS_DEBUG_START_FRAME
 constexpr int START_FRAME = BLOONS_DEBUG_START_FRAME;
 #else
 constexpr int START_FRAME = 0;
 #endif
 
-// Sidebar (the map image reserves x >= 961 for the UI)
-constexpr SDL_FRect STATS_PANEL{980, 16, 280, 200};
-constexpr SDL_FRect SHOP_PANEL{980, 232, 280, 250};
-constexpr SDL_FRect START_BUTTON{1021, 510, 198, 96};
-constexpr SDL_FRect BANNER{300, 295, 360, 130};    // message panel over the map
-constexpr float SHOP_ICON = 80.0f;
-constexpr SDL_FPoint SHOP_MONKEY{1062, 345};       // icon centers inside the shop panel
-constexpr SDL_FPoint SHOP_CANNON{1178, 345};
-constexpr SDL_FPoint CURSOR_REST{1120, 660};       // where the cursor waits
+// Sidebar layout (inside x = 1440..1920)
+constexpr SDL_FRect STATS_BOX{PANEL_X + 34.0f, 36.0f, 412.0f, 224.0f};
+constexpr SDL_FRect SHOP_HEADER{PANEL_X + 34.0f, 278.0f, 412.0f, 44.0f};
+constexpr SDL_FRect START_BTN{PANEL_X + 86.0f, 924.0f, 308.0f, 118.0f};
 
-constexpr SDL_Color TEXT_COLOR{70, 40, 20, 255};   // dark brown on the parchment panels
-constexpr float TEXT_SCALE = 2.0f;                 // 8x8 debug font drawn at 16x16
-constexpr float CHAR_W = 8.0f * TEXT_SCALE;
+// 2x2 tower shop cards + wide boots upgrade card
+constexpr float CARD_W = 198.0f;
+constexpr float CARD_H = 166.0f;
+constexpr SDL_FRect CARD_RECTS[4] = {
+    {PANEL_X + 36.0f,  328.0f, CARD_W, CARD_H}, // Dart Monkey (or Fast Dart)
+    {PANEL_X + 246.0f, 328.0f, CARD_W, CARD_H}, // Bomb Cannon (or Fast Cannon)
+    {PANEL_X + 36.0f,  508.0f, CARD_W, CARD_H}, // Monkey Boat (water)
+    {PANEL_X + 246.0f, 508.0f, CARD_W, CARD_H}, // Cannon Boat (water)
+};
+constexpr SDL_FRect BOOTS_CARD{PANEL_X + 36.0f, 694.0f, 408.0f, 126.0f};
 
-// On-map sprite sizes
-constexpr float TOWER_SIZE = 80.0f;
-constexpr float BLOON_SIZE = 44.0f;
+// Map select layout (logical 1920x1080)
+constexpr SDL_FRect MAP_CARDS[3] = {
+    {110.0f,  250.0f, 520.0f, 390.0f}, // Meadow
+    {700.0f,  250.0f, 520.0f, 390.0f}, // Desert
+    {1290.0f, 250.0f, 520.0f, 390.0f}, // Space
+};
+constexpr SDL_FRect PLAY_BTN{810.0f, 760.0f, 300.0f, 112.0f};
 
 // ============================================================================
-// 2. Script timeline (frames) — the single source of truth for every table below
+// 2. Utilities
 // ============================================================================
 
-constexpr int MONKEY1_PICK  = 100;   // cursor clicks the monkey in the shop
-constexpr int MONKEY1_PLACE = 170;   // cursor clicks the map: monkey placed
-constexpr int CANNON_PICK   = 240;
-constexpr int CANNON_PLACE  = 310;
-constexpr int START_CLICK_1 = 370;   // cursor clicks Start: round 1
-constexpr int ROUND1_T      = 390;   // first bloon of round 1 (round 1 rows are relative to it)
-constexpr int MONKEY2_PICK  = 960;   // between the rounds: buy a second monkey
-constexpr int MONKEY2_PLACE = 1020;
-constexpr int START_CLICK_2 = 1080;  // cursor clicks Start: round 2
-constexpr int ROUND2_T      = 1100;  // first black bloon of round 2
-
-constexpr int CLICK_FRAMES  = 10;    // how long a click / pressed button is shown
-constexpr int BANNER_FRAMES = 80;    // how long the "round complete" message stays
-
-constexpr int START_MONEY = 650;
-constexpr int START_LIVES = 100;
-
-// ============================================================================
-// 3. Constant game data
-// ============================================================================
-
-// --- Bloon layers ---
-enum Layer { RED, BLUE, YELLOW, BLACK, LAYER_COUNT };
-
-struct LayerDef {
-    SDL_Color color;       // tint applied to the white bloon sprite
-    float speed;           // pixels per frame along the path
+struct Vec2 {
+    float x = 0.0f;
+    float y = 0.0f;
 };
 
-constexpr LayerDef LAYERS[] = {
-    /* RED    */ {{230,  40,  40, 255}, 1.6f},
-    /* BLUE   */ {{ 50, 130, 240, 255}, 2.0f},
-    /* YELLOW */ {{250, 215,  40, 255}, 2.8f},
-    /* BLACK  */ {{ 45,  45,  55, 255}, 2.2f},
-};
-static_assert(std::size(LAYERS) == LAYER_COUNT, "one row per layer");
+Vec2 operator+(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
+Vec2 operator-(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
+Vec2 operator*(Vec2 a, float s) { return {a.x * s, a.y * s}; }
 
-// --- Tower kinds (shop data) and the three towers the scripted player places ---
-enum TowerKind { MONKEY, CANNON, TOWER_KINDS };
+float len(Vec2 v) { return std::hypot(v.x, v.y); }
+float dist(Vec2 a, Vec2 b) { return len(b - a); }
+float smoothstep(float t) { t = std::clamp(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); }
+Vec2 lerp(Vec2 a, Vec2 b, float t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}; }
+SDL_FRect centered(Vec2 c, float w, float h) { return {c.x - w * 0.5f, c.y - h * 0.5f, w, h}; }
 
-struct TowerKindDef {
-    int cost;
-    float range;           // every target is inside this radius (checked in validateScript)
-    float shotSpeed;       // projectile speed, pixels per frame
-    float splash;          // 0 = single target, otherwise the explosion radius
-};
+// Facing angle in degrees for a sprite that points UP in its source image
+double facingDegUp(Vec2 from, Vec2 to) {
+    return std::atan2(to.y - from.y, to.x - from.x) * 180.0 / SDL_PI_D + 90.0;
+}
 
-constexpr TowerKindDef KINDS[TOWER_KINDS] = {
-    /* MONKEY */ {200, 170, 14, 0},
-    /* CANNON */ {350, 170,  8, 70},
-};
-
-enum TowerId { MONKEY_1, CANNON_1, MONKEY_2, TOWER_COUNT };
-
-struct Tower {
-    TowerKind kind;
-    int pickFrame, placeFrame;   // clicked in the shop / dropped on the map
-    SDL_FPoint pos;
-};
-
-constexpr Tower TOWERS[TOWER_COUNT] = {
-    /* MONKEY_1 */ {MONKEY, MONKEY1_PICK, MONKEY1_PLACE, {75, 250}},    // left of the entrance
-    /* CANNON_1 */ {CANNON, CANNON_PICK,  CANNON_PLACE,  {420, 340}},   // between two path bends
-    /* MONKEY_2 */ {MONKEY, MONKEY2_PICK, MONKEY2_PLACE, {125, 455}},   // below the entrance
-};
-
-// --- Path center line, traced from map.png (tools/trace_path.py), ~24 px apart ---
-constexpr SDL_FPoint PATH[] = {
-    {0,360}, {24,361}, {48,362}, {72,361}, {96,357}, {118,350}, {137,335}, {149,314},
-    {154,291}, {157,267}, {157,243}, {158,219}, {159,195}, {164,171}, {173,149}, {187,130},
-    {204,113}, {226,103}, {249,99}, {273,99}, {297,104}, {318,114}, {337,129}, {351,148},
-    {361,170}, {367,193}, {368,217}, {365,241}, {359,264}, {350,286}, {338,307}, {325,328},
-    {311,347}, {297,366}, {283,386}, {269,405}, {256,425}, {246,447}, {240,470}, {239,494},
-    {242,518}, {251,540}, {264,561}, {279,579}, {298,594}, {320,604}, {343,609}, {367,608},
-    {391,604}, {413,595}, {432,580}, {450,564}, {464,544}, {474,523}, {482,500}, {488,477},
-    {492,453}, {496,430}, {498,406}, {500,382}, {501,358}, {502,334}, {501,310}, {502,286},
-    {505,262}, {509,238}, {513,215}, {519,191}, {528,169}, {540,149}, {557,131}, {576,117},
-    {598,108}, {622,104}, {646,106}, {669,112}, {689,125}, {706,142}, {719,162}, {728,185},
-    {732,208}, {732,232}, {728,256}, {720,279}, {711,301}, {699,322}, {686,342}, {674,362},
-    {661,383}, {649,404}, {638,425}, {629,447}, {623,470}, {621,494}, {622,518}, {627,542},
-    {636,564}, {649,584}, {667,600}, {688,611}, {711,618}, {735,621}, {759,620}, {782,614},
-    {802,602}, {819,584}, {830,563}, {836,540}, {839,516}, {840,492}, {840,468}, {842,444},
-    {847,421}, {856,398}, {871,380}, {891,368}, {914,361}, {937,354}, {960,352},
-};
-constexpr int PATH_N = static_cast<int>(std::size(PATH));
-
-// ============================================================================
-// 4. The script
-// ============================================================================
-
-// --- Cursor: key poses; the cursor glides between consecutive keys ---
-// click = true: the click sprite is shown for CLICK_FRAMES from that key's frame.
-struct CursorKey {
-    int frame;
-    SDL_FPoint pos;
-    bool click;
-};
-
-constexpr SDL_FPoint START_CENTER{START_BUTTON.x + START_BUTTON.w / 2, START_BUTTON.y + START_BUTTON.h / 2};
-
-constexpr CursorKey CURSOR_KEYS[] = {
-    {0,             CURSOR_REST, false},
-    {40,            CURSOR_REST, false},
-    {MONKEY1_PICK,  SHOP_MONKEY, true},                    // round 1: buy a monkey...
-    {MONKEY1_PLACE, TOWERS[MONKEY_1].pos, true},           // ...and drop it on the map
-    {190,           {TOWERS[MONKEY_1].pos.x + 40, TOWERS[MONKEY_1].pos.y + 40}, false},
-    {CANNON_PICK,   SHOP_CANNON, true},                    // buy the cannon...
-    {CANNON_PLACE,  TOWERS[CANNON_1].pos, true},           // ...and drop it
-    {START_CLICK_1, START_CENTER, true},                   // start round 1
-    {430,           CURSOR_REST, false},
-    {900,           CURSOR_REST, false},
-    {MONKEY2_PICK,  SHOP_MONKEY, true},                    // between rounds: a second monkey
-    {MONKEY2_PLACE, TOWERS[MONKEY_2].pos, true},
-    {START_CLICK_2, START_CENTER, true},                   // start round 2
-    {1130,          CURSOR_REST, false},
-};
-
-// --- Bloons and shots ---
-// A "segment" is one bloon in one layer, from the moment it appears until the shot that
-// pops it. A root segment spawns at the path start; a child appears where its parent was
-// popped (+ an offset along the path, so that split twins do not overlap).
-struct Seg {
-    Layer layer = RED;
-    int parent = -1;       // -1 = spawns at the path start
-    int spawnFrame = 0;    // roots only
-    float offset = 0;      // children only: distance offset from the parent's pop point
-    int endedBy = 0;       // index of the shot that pops this layer
-};
-
-// A shot lands exactly on hitFrame at the position its target has at that frame.
-// Darts hit one bloon; a bomb ends every segment that names it (area damage).
-struct Shot {
-    TowerId tower = MONKEY_1;
-    int hitFrame = 0;
-    int target = 0;        // segment index
-};
-
-// ---- Round 1, written out row by row (frames relative to ROUND1_T) ----
-enum Round1Seg {
-    R1, R2,                              // 2 reds
-    B1, B1_R, B2, B2_R,                  // 2 blues, each peels into a red
-    Y1, Y1_A, Y1_B, Y1_A_R, Y1_B_R,      // yellow -> 2 blues -> 2 reds
-    Y2, Y2_A, Y2_B, Y2_A_R, Y2_B_R,
-    ROUND1_SEGS
-};
-enum Round1Shot { D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, BOMB_A, BOMB_B, ROUND1_SHOTS };
-
-// The monkey throws every 30 frames at the first bloon in its range;
-// the cannon fires twice at the bloons that bunched up further down the path.
-constexpr Shot ROUND1_SHOT_ROWS[ROUND1_SHOTS] = {
-    /* D1  */ {MONKEY_1, ROUND1_T +  60, R1},
-    /* D2  */ {MONKEY_1, ROUND1_T +  90, R2},
-    /* D3  */ {MONKEY_1, ROUND1_T + 120, B1},       // blue peels to red
-    /* D4  */ {MONKEY_1, ROUND1_T + 150, B1_R},
-    /* D5  */ {MONKEY_1, ROUND1_T + 180, B2},
-    /* D6  */ {MONKEY_1, ROUND1_T + 210, B2_R},
-    /* D7  */ {MONKEY_1, ROUND1_T + 240, Y1},       // yellow splits into 2 blues
-    /* D8  */ {MONKEY_1, ROUND1_T + 270, Y1_A},
-    /* D9  */ {MONKEY_1, ROUND1_T + 300, Y1_A_R},
-    /* D10 */ {MONKEY_1, ROUND1_T + 330, Y2},       // second yellow splits
-    /* A   */ {CANNON_1, ROUND1_T + 460, Y1_B},     // 3 blues bunched together -> 3 reds
-    /* B   */ {CANNON_1, ROUND1_T + 500, Y1_B_R},   // the 3 reds -> popped
-};
-
-constexpr Seg ROUND1_SEG_ROWS[ROUND1_SEGS] = {
-    /* R1     */ {RED,    -1,   ROUND1_T +   0, 0,   D1},
-    /* R2     */ {RED,    -1,   ROUND1_T +  40, 0,   D2},
-    /* B1     */ {BLUE,   -1,   ROUND1_T +  80, 0,   D3},
-    /* B1_R   */ {RED,    B1,   0,              0,   D4},
-    /* B2     */ {BLUE,   -1,   ROUND1_T + 120, 0,   D5},
-    /* B2_R   */ {RED,    B2,   0,              0,   D6},
-    /* Y1     */ {YELLOW, -1,   ROUND1_T + 160, 0,   D7},
-    /* Y1_A   */ {BLUE,   Y1,   0,            +12,   D8},
-    /* Y1_B   */ {BLUE,   Y1,   0,            -12,   BOMB_A},
-    /* Y1_A_R */ {RED,    Y1_A, 0,              0,   D9},
-    /* Y1_B_R */ {RED,    Y1_B, 0,              0,   BOMB_B},
-    /* Y2     */ {YELLOW, -1,   ROUND1_T + 200, 0,   D10},
-    /* Y2_A   */ {BLUE,   Y2,   0,            +18,   BOMB_A},
-    /* Y2_B   */ {BLUE,   Y2,   0,            -18,   BOMB_A},
-    /* Y2_A_R */ {RED,    Y2_A, 0,              0,   BOMB_B},
-    /* Y2_B_R */ {RED,    Y2_B, 0,              0,   BOMB_B},
-};
-
-// ---- Round 2: four black bloons, all popped by the same pattern ----
-// A monkey splits the black into 4 yellows; then the cannon pops each generation with one
-// bomb: 4 yellows -> 8 blues, 8 blues -> 8 reds, 8 reds -> gone. Frames are relative to
-// the black's spawn. Every family is 21 segments and 4 shots.
-struct BlackFamily {
-    int spawnFrame;
-    TowerId splitter;      // the monkey that pops the black layer
-};
-
-constexpr BlackFamily BLACK_FAMILIES[] = {
-    {ROUND2_T +   0, MONKEY_1},
-    {ROUND2_T + 100, MONKEY_2},
-    {ROUND2_T + 200, MONKEY_1},
-    {ROUND2_T + 300, MONKEY_2},
-};
-constexpr int FAMILIES = static_cast<int>(std::size(BLACK_FAMILIES));
-
-constexpr int DART_HIT    = 80;    // the black splits into 4 yellows
-constexpr int YELLOW_BOMB = 240;   // the 4 yellows (now near the cannon) -> 8 blues
-constexpr int BLUE_BOMB   = 272;   // 8 blues -> 8 reds
-constexpr int RED_BOMB    = 304;   // 8 reds -> gone
-
-constexpr float YELLOW_OFFSETS[4] = {+24, +8, -8, -24};   // spread of the 4 yellows
-constexpr float BLUE_OFFSETS[2]   = {+6, -6};             // each yellow's 2 blues
-
-// Segment layout of a family: [black][4 yellows][8 blues][8 reds]
-constexpr int FAMILY_SEGS  = 1 + 4 + 8 + 8;
-constexpr int FAMILY_SHOTS = 4;
-constexpr int SEG_COUNT  = ROUND1_SEGS + FAMILIES * FAMILY_SEGS;
-constexpr int SHOT_COUNT = ROUND1_SHOTS + FAMILIES * FAMILY_SHOTS;
-
-constexpr int blackSeg(int k)               { return ROUND1_SEGS + k * FAMILY_SEGS; }
-constexpr int yellowSeg(int k, int y)       { return blackSeg(k) + 1 + y; }
-constexpr int blueSeg(int k, int y, int b)  { return blackSeg(k) + 5 + 2 * y + b; }
-constexpr int redSeg(int k, int y, int b)   { return blackSeg(k) + 13 + 2 * y + b; }
-constexpr int familyShot(int k, int gen)    { return ROUND1_SHOTS + k * FAMILY_SHOTS + gen; }
-
-// Expands the round-1 rows and the four families into the full tables (compile time).
-constexpr std::array<Seg, SEG_COUNT> buildSegs()
-{
-    std::array<Seg, SEG_COUNT> s{};
-    for (int i = 0; i < ROUND1_SEGS; ++i) s[i] = ROUND1_SEG_ROWS[i];
-    for (int k = 0; k < FAMILIES; ++k) {
-        s[blackSeg(k)] = {BLACK, -1, BLACK_FAMILIES[k].spawnFrame, 0, familyShot(k, 0)};
-        for (int y = 0; y < 4; ++y) {
-            s[yellowSeg(k, y)] = {YELLOW, blackSeg(k), 0, YELLOW_OFFSETS[y], familyShot(k, 1)};
-            for (int b = 0; b < 2; ++b) {
-                s[blueSeg(k, y, b)] = {BLUE, yellowSeg(k, y), 0, BLUE_OFFSETS[b], familyShot(k, 2)};
-                s[redSeg(k, y, b)]  = {RED, blueSeg(k, y, b), 0, 0, familyShot(k, 3)};
-            }
-        }
+// Deterministic xorshift32 RNG
+struct Rng {
+    uint32_t s = 0xB10045ADu;
+    uint32_t next() {
+        uint32_t x = s;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        return s = x;
     }
-    return s;
-}
-
-constexpr std::array<Shot, SHOT_COUNT> buildShots()
-{
-    std::array<Shot, SHOT_COUNT> s{};
-    for (int i = 0; i < ROUND1_SHOTS; ++i) s[i] = ROUND1_SHOT_ROWS[i];
-    for (int k = 0; k < FAMILIES; ++k) {
-        const int t0 = BLACK_FAMILIES[k].spawnFrame;
-        // each shot aims at the leading bloon of its generation
-        s[familyShot(k, 0)] = {BLACK_FAMILIES[k].splitter, t0 + DART_HIT, blackSeg(k)};
-        s[familyShot(k, 1)] = {CANNON_1, t0 + YELLOW_BOMB, yellowSeg(k, 0)};
-        s[familyShot(k, 2)] = {CANNON_1, t0 + BLUE_BOMB,   blueSeg(k, 0, 0)};
-        s[familyShot(k, 3)] = {CANNON_1, t0 + RED_BOMB,    redSeg(k, 0, 0)};
+    float range(float lo, float hi) {
+        return lo + (hi - lo) * (static_cast<float>(next() & 0xFFFFFFu) / static_cast<float>(0x1000000u));
     }
-    return s;
-}
-
-constexpr std::array<Seg, SEG_COUNT>   SEGS  = buildSegs();
-constexpr std::array<Shot, SHOT_COUNT> SHOTS = buildShots();
-
-// --- Everything else about a segment is derived from the two tables (compile time) ---
-constexpr int segStart(int s)
-{
-    return SEGS[s].parent < 0 ? SEGS[s].spawnFrame : SHOTS[SEGS[SEGS[s].parent].endedBy].hitFrame;
-}
-constexpr int segEnd(int s) { return SHOTS[SEGS[s].endedBy].hitFrame; }
-
-// Every parent row comes before its children, so one pass in index order can use the
-// parent's already-computed value (and a cycle in the parent links is impossible).
-constexpr bool parentsComeFirst()
-{
-    for (int s = 0; s < SEG_COUNT; ++s)
-        if (SEGS[s].parent >= s) return false;
-    return true;
-}
-static_assert(parentsComeFirst(), "a segment's parent must be listed before it");
-
-// Distance along the path at which each segment appears: 0 for a root, otherwise the
-// point where its parent was popped (+ offset). Computed once, at compile time.
-constexpr std::array<float, SEG_COUNT> buildDistStart()
-{
-    std::array<float, SEG_COUNT> d{};
-    for (int s = 0; s < SEG_COUNT; ++s) {
-        const int p = SEGS[s].parent;
-        d[s] = p < 0 ? 0.0f
-                     : d[p] + float(segStart(s) - segStart(p)) * LAYERS[SEGS[p].layer].speed + SEGS[s].offset;
-    }
-    return d;
-}
-constexpr std::array<float, SEG_COUNT> SEG_DIST_START = buildDistStart();
-
-constexpr float segDistAt(int s, int f)       // distance along the path at frame f
-{
-    return SEG_DIST_START[s] + float(f - segStart(s)) * LAYERS[SEGS[s].layer].speed;
-}
-
-// --- Rounds ---
-struct Round {
-    int startClick;
-    int firstSeg, endSeg;  // its segments: [firstSeg, endSeg)
-    int bonus;             // paid when the round ends
 };
-
-constexpr Round ROUNDS[] = {
-    {START_CLICK_1, 0,           ROUND1_SEGS, 100},
-    {START_CLICK_2, ROUND1_SEGS, SEG_COUNT,   0},
-};
-constexpr int ROUND_COUNT = static_cast<int>(std::size(ROUNDS));
-
-constexpr int roundEnd(int r)                // the frame the round's last layer pops
-{
-    int last = 0;
-    for (int s = ROUNDS[r].firstSeg; s < ROUNDS[r].endSeg; ++s) last = std::max(last, segEnd(s));
-    return last;
-}
-
-constexpr int VICTORY_FRAME = roundEnd(ROUND_COUNT - 1) + 30;
-constexpr int LAST_FRAME    = VICTORY_FRAME + 60;   // the scene holds here until closed
-
-constexpr bool scriptIsConsistent()
-{
-    for (int s = 0; s < SEG_COUNT; ++s)
-        if (segEnd(s) <= segStart(s)) return false;          // popped after it appears
-    for (int r = 0; r < ROUND_COUNT; ++r)
-        for (int s = ROUNDS[r].firstSeg; s < ROUNDS[r].endSeg; ++s)
-            if (segStart(s) <= ROUNDS[r].startClick) return false;   // no bloon before Start
-    for (const Tower& t : TOWERS)
-        if (t.placeFrame <= t.pickFrame) return false;
-    return true;
-}
-static_assert(scriptIsConsistent(), "script frames are out of order");
-static_assert(roundEnd(0) + BANNER_FRAMES <= MONKEY2_PICK + 40, "round 1 must end before the next purchase");
 
 // ============================================================================
-// 5. Assets
+// 3. Assets & RAII
 // ============================================================================
 
 enum Tex {
-    TEX_MAP, TEX_PANEL, TEX_BUTTON, TEX_BLOON, TEX_MONKEY, TEX_CANNON, TEX_DART, TEX_BOMB,
-    TEX_POP, TEX_EXPLOSION, TEX_CURSOR, TEX_COIN, TEX_HEART,
-    TEX_RANGE,                 // generated in code, not loaded from a file
+    TEX_MAP_MEADOW,
+    TEX_MAP_DESERT,
+    TEX_MAP_SPACE,
+
+    TEX_PANEL,
+    TEX_SHOP_CARD,
+    TEX_START_SHEET,
+    TEX_RANGE_RING,
+    TEX_ICON_COIN,
+    TEX_ICON_HEART,
+    TEX_ICON_ROUND,
+    TEX_BANNER_VICTORY,
+    TEX_BANNER_DEFEAT,
+    TEX_BTN_PLAY,
+    TEX_DIM,
+    TEX_DIGITS,
+
+    TEX_CHAR_BODY,
+    TEX_BOOTS_BASIC,
+    TEX_BOOTS_GOLDEN,
+    TEX_HAT_BASIC,
+    TEX_CHAR_ARROW,
+
+    TEX_BLOON,
+    TEX_BLOON_CAMO,
+    TEX_BLOON_IRON,
+    TEX_ZEPPELIN,
+
+    TEX_TOWER_DART,
+    TEX_TOWER_DART_FAST,
+    TEX_TOWER_CANNON,
+    TEX_TOWER_CANNON_FAST,
+    TEX_TOWER_BOAT_DART,
+    TEX_TOWER_BOAT_DART_FAST,
+    TEX_TOWER_BOAT_CANNON,
+    TEX_TOWER_BOAT_CANNON_FAST,
+
+    TEX_PROJ_DART,
+    TEX_PROJ_BOMB,
+    TEX_FX_POP,
+    TEX_FX_EXPLOSION,
+
     TEX_COUNT
 };
 
-constexpr const char* TEX_FILES[] = {
-    "res/map.png", "res/panel.png", "res/button_start_sheet.png", "res/bloon.png",
-    "res/monkey_sheet.png", "res/cannon_sheet.png", "res/dart.png", "res/bomb.png",
-    "res/pop_sheet.png", "res/explosion_sheet.png", "res/cursor_sheet.png",
-    "res/icon_coin.png", "res/icon_heart.png",
+constexpr std::array<const char*, TEX_COUNT> TEX_FILES = {
+    "assets/maps/map_meadow.png",
+    "assets/maps/Desert_Map_new.jpeg",
+    "assets/maps/Space_Map_new.jpeg",
+
+    "assets/ui/ui_panel.png",
+    "assets/ui/ui_shop_button.png",
+    "assets/ui/ui_start_sheet.png",
+    "assets/ui/ui_range_ring.png",
+    "assets/ui/ui_icon_coin.png",
+    "assets/ui/ui_icon_heart.png",
+    "assets/ui/ui_icon_round.png",
+    "assets/ui/ui_banner_victory.png",
+    "assets/ui/ui_banner_defeat.png",
+    "assets/ui/ui_dialog_play.png",
+    "assets/ui/ui_dialog_dim.png",
+    "assets/fonts/font_digits_sheet.png",
+
+    "assets/sprites/user_charcter_spritesheet.png",
+    "assets/sprites/basic_boots_spritesheet.png",
+    "assets/sprites/golden_boots_spritesheet.png",
+    "assets/sprites/basic_hat_spritesheet.png",
+    "assets/sprites/charcter_arrow_spritesheet.png",
+
+    "assets/sprites/bloon_base.png",
+    "assets/sprites/camo_ballon.png",
+    "assets/sprites/iron_balloon.png",
+    "assets/sprites/Zeppline_sritesheet.png",
+
+    "assets/sprites/tower_dart_monkey_sheet.png",
+    "assets/sprites/tower_dart_monkey_fast_sheet.png",
+    "assets/sprites/tower_bomb_cannon_sheet.png",
+    "assets/sprites/tower_bomb_cannon_fast_sheet.png",
+    "assets/sprites/tower_monkey_boat_sheet.png",
+    "assets/sprites/tower_monkey_boat_fast_sheet.png",
+    "assets/sprites/tower_cannon_boat_sheet.png",
+    "assets/sprites/tower_cannon_boat_fast_sheet.png",
+
+    "assets/sprites/projectile_dart.png",
+    "assets/sprites/projectile_bomb.png",
+    "assets/sprites/fx_pop_sheet.png",
+    "assets/sprites/fx_explosion_sheet.png",
 };
-static_assert(std::size(TEX_FILES) == TEX_RANGE, "one file per loaded texture");
 
-constexpr Tex KIND_SHEET[TOWER_KINDS] = {TEX_MONKEY, TEX_CANNON};
-
-// Sprite sheets: one row of equal cells (see claude/mockup-assets.md)
-struct Sheet {
-    float cellW, cellH;
-    int frames;
-    int ticksPerFrame;     // game frames each animation frame stays on screen
-};
-constexpr Sheet BUTTON_SHEET{132, 64, 2, 1};
-constexpr Sheet TOWER_SHEET{96, 96, 4, 3};
-constexpr Sheet CURSOR_SHEET{48, 48, 2, 1};
-constexpr Sheet POP_SHEET{96, 96, 6, 4};
-constexpr Sheet EXPLOSION_SHEET{128, 128, 6, 5};
-
-constexpr SDL_FRect cell(const Sheet& s, int i) { return {s.cellW * i, 0, s.cellW, s.cellH}; }
-
-// Owns the window and renderer; declared first in main so it is destroyed last.
-// Not copyable: two copies would destroy the same window and renderer twice.
 struct Sdl {
     SDL_Window* win = nullptr;
     SDL_Renderer* ren = nullptr;
+    SDL_Surface* backbuf = nullptr;
     Sdl() = default;
     Sdl(const Sdl&) = delete;
     Sdl& operator=(const Sdl&) = delete;
     ~Sdl() {
         if (ren) SDL_DestroyRenderer(ren);
+        if (backbuf) SDL_DestroySurface(backbuf);
         if (win) SDL_DestroyWindow(win);
         SDL_Quit();
     }
 };
 
-// Owns every texture; its destructor runs on every exit path, including errors.
-// Not copyable, for the same reason.
 struct Assets {
     std::array<SDL_Texture*, TEX_COUNT> tex{};
     Assets() = default;
@@ -456,429 +239,1516 @@ struct Assets {
     SDL_Texture* operator[](Tex t) const { return tex[t]; }
 };
 
-bool initSdl(Sdl& sdl)
-{
-    if (!SDL_Init(SDL_INIT_VIDEO) ||
-        !SDL_CreateWindowAndRenderer("Bloons TD - mock-up", SCREEN_W, SCREEN_H, 0, &sdl.win, &sdl.ren)) {
-        std::cout << SDL_GetError() << std::endl;
+bool initSdl(Sdl& sdl, bool offscreen) {
+    if (offscreen) {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            std::cout << "SDL_Init failed: " << SDL_GetError() << std::endl;
+            return false;
+        }
+        sdl.backbuf = SDL_CreateSurface(LOGICAL_W, LOGICAL_H, SDL_PIXELFORMAT_RGBA32);
+        sdl.ren = sdl.backbuf ? SDL_CreateSoftwareRenderer(sdl.backbuf) : nullptr;
+        if (!sdl.ren) {
+            std::cout << "Software renderer failed: " << SDL_GetError() << std::endl;
+            return false;
+        }
+        SDL_SetRenderDrawBlendMode(sdl.ren, SDL_BLENDMODE_BLEND);
+        return true;
+    }
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        std::cout << "SDL_Init failed: " << SDL_GetError() << std::endl;
         return false;
     }
-    SDL_HideCursor();      // the scripted cursor sprite replaces the real one
+    if (!SDL_CreateWindowAndRenderer("Bloons TD - Mock-up", WIN_W, WIN_H, SDL_WINDOW_RESIZABLE, &sdl.win, &sdl.ren)) {
+        std::cout << "Window/Renderer failed: " << SDL_GetError() << std::endl;
+        return false;
+    }
+    SDL_SetRenderLogicalPresentation(sdl.ren, LOGICAL_W, LOGICAL_H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    SDL_SetRenderDrawBlendMode(sdl.ren, SDL_BLENDMODE_BLEND);
+    SDL_HideCursor();
     return true;
 }
 
-// A soft, semi-transparent white disc, used as the tower range indicator.
-SDL_Texture* makeRangeTexture(SDL_Renderer* ren, int size)
-{
-    SDL_Surface* s = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_RGBA32);
-    if (!s) return nullptr;
-    const float r = size / 2.0f;
-    for (int y = 0; y < size; ++y) {
-        Uint8* row = static_cast<Uint8*>(s->pixels) + y * s->pitch;
-        for (int x = 0; x < size; ++x) {
-            const float d = std::hypot(x + 0.5f - r, y + 0.5f - r);
-            const Uint8 a = d > r ? 0 : (d > r - 3 ? 160 : 60);   // brighter rim
-            Uint8* p = row + x * 4;                                  // RGBA32: R,G,B,A bytes
-            p[0] = p[1] = p[2] = 255;
-            p[3] = a;
-        }
-    }
-    SDL_Texture* t = SDL_CreateTextureFromSurface(ren, s);
-    SDL_DestroySurface(s);
-    return t;
-}
-
-bool loadAssets(SDL_Renderer* ren, Assets& a)
-{
-    for (int i = 0; i < TEX_RANGE; ++i) {
+bool loadAssets(SDL_Renderer* ren, Assets& a) {
+    for (int i = 0; i < TEX_COUNT; ++i) {
         a.tex[i] = IMG_LoadTexture(ren, TEX_FILES[i]);
         if (!a.tex[i]) {
             std::cout << "Failed to load " << TEX_FILES[i] << ": " << SDL_GetError() << std::endl;
             return false;
         }
+        SDL_SetTextureBlendMode(a.tex[i], SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(a.tex[i], SDL_SCALEMODE_LINEAR);
     }
-    a.tex[TEX_RANGE] = makeRangeTexture(ren, 256);
-    return a.tex[TEX_RANGE] != nullptr;
+    return true;
 }
 
 // ============================================================================
-// 6. Queries: "what is the state at frame f?"
+// 4. Meadow Path (measured directly from assets/maps/map_meadow.png 1440x1080)
 // ============================================================================
 
-float smoothstep(float t) { return t * t * (3.0f - 2.0f * t); }
+struct Path {
+    std::vector<Vec2> pts;
+    std::vector<float> cum;
+    float total = 0.0f;
 
-SDL_FPoint lerp(SDL_FPoint a, SDL_FPoint b, float t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}; }
+    void addPoint(Vec2 p) {
+        if (!pts.empty() && dist(pts.back(), p) < 0.5f) return;
+        pts.push_back(p);
+    }
 
-float distance(SDL_FPoint a, SDL_FPoint b) { return std::hypot(b.x - a.x, b.y - a.y); }
+    // Build polyline with rounded corner fillets for natural turns
+    void build(const std::vector<Vec2>& raw, float radius = 42.0f) {
+        pts.clear();
+        cum.clear();
+        if (raw.size() < 2) return;
+        addPoint(raw.front());
+        for (size_t i = 1; i + 1 < raw.size(); ++i) {
+            Vec2 prev = raw[i - 1], cur = raw[i], next = raw[i + 1];
+            Vec2 d1 = cur - prev;
+            Vec2 d2 = next - cur;
+            float l1 = len(d1), l2 = len(d2);
+            float r = std::min({radius, l1 * 0.4f, l2 * 0.4f});
+            Vec2 a = cur - d1 * (r / l1);
+            Vec2 b = cur + d2 * (r / l2);
+            addPoint(a);
+            // Quadratic Bezier fillet across corner
+            constexpr int STEPS = 8;
+            for (int s = 1; s < STEPS; ++s) {
+                float t = float(s) / float(STEPS);
+                float u = 1.0f - t;
+                Vec2 q{
+                    u * u * a.x + 2.0f * u * t * cur.x + t * t * b.x,
+                    u * u * a.y + 2.0f * u * t * cur.y + t * t * b.y,
+                };
+                addPoint(q);
+            }
+            addPoint(b);
+        }
+        addPoint(raw.back());
 
-// Angle for a sprite that faces UP in its image, so that it faces from -> to.
-double facingAngle(SDL_FPoint from, SDL_FPoint to)
-{
-    return std::atan2(to.y - from.y, to.x - from.x) * 180.0 / SDL_PI_D + 90.0;
-}
+        cum.resize(pts.size(), 0.0f);
+        for (size_t i = 1; i < pts.size(); ++i)
+            cum[i] = cum[i - 1] + dist(pts[i - 1], pts[i]);
+        total = cum.back();
+    }
 
-// Cumulative path length at every path point, computed once.
-const std::array<float, PATH_N>& pathLengths()
-{
-    static const std::array<float, PATH_N> cum = [] {
-        std::array<float, PATH_N> c{};
-        for (int i = 1; i < PATH_N; ++i) c[i] = c[i - 1] + distance(PATH[i - 1], PATH[i]);
-        return c;
-    }();
-    return cum;
-}
+    Vec2 sample(float d) const {
+        if (d <= 0.0f) return pts.front();
+        if (d >= total) return pts.back();
+        auto it = std::upper_bound(cum.begin(), cum.end(), d);
+        size_t i = static_cast<size_t>(it - cum.begin());
+        float seg = cum[i] - cum[i - 1];
+        float t = seg > 0.0f ? (d - cum[i - 1]) / seg : 0.0f;
+        return lerp(pts[i - 1], pts[i], t);
+    }
 
-// Point at distance d along the path.
-SDL_FPoint pathPoint(float d)
-{
-    const auto& cum = pathLengths();
-    if (d <= 0) return PATH[0];
-    if (d >= cum.back()) return PATH[PATH_N - 1];
-    const int i = int(std::upper_bound(cum.begin(), cum.end(), d) - cum.begin());   // cum[i-1] <= d < cum[i]
-    return lerp(PATH[i - 1], PATH[i], (d - cum[i - 1]) / (cum[i] - cum[i - 1]));
-}
-
-bool segAlive(int s, int f) { return f >= segStart(s) && f < segEnd(s); }
-SDL_FPoint segPos(int s, int f) { return pathPoint(segDistAt(s, f)); }
-
-const TowerKindDef& kindOf(TowerId t) { return KINDS[TOWERS[t].kind]; }
-
-// A projectile flies in a straight line at constant speed and lands exactly on hitFrame:
-// it aims at where its target will be at that frame, and leaves early enough to get there.
-// These never change, so they are computed once (not constexpr: std::hypot is not, in C++20).
-struct ShotPath {
-    SDL_FPoint target;     // landing point
-    int launch;            // frame the projectile leaves the tower
+    Vec2 tangent(float d) const {
+        Vec2 a = sample(std::max(0.0f, d - 6.0f));
+        Vec2 b = sample(std::min(total, d + 6.0f));
+        Vec2 t = b - a;
+        float l = len(t);
+        return l > 0.001f ? t * (1.0f / l) : Vec2{1.0f, 0.0f};
+    }
 };
 
-const std::array<ShotPath, SHOT_COUNT>& shotPaths()
-{
-    static const std::array<ShotPath, SHOT_COUNT> paths = [] {
-        std::array<ShotPath, SHOT_COUNT> p{};
-        for (int k = 0; k < SHOT_COUNT; ++k) {
-            const Tower& t = TOWERS[SHOTS[k].tower];
-            p[k].target = segPos(SHOTS[k].target, SHOTS[k].hitFrame);
-            p[k].launch = SHOTS[k].hitFrame
-                        - int(std::ceil(distance(t.pos, p[k].target) / KINDS[t.kind].shotSpeed));
-        }
-        return p;
-    }();
-    return paths;
+Path makeMeadowPath() {
+    Path p;
+    p.build({
+        {   0,  182},
+        { 299,  182},
+        { 299,  520},
+        { 120,  520},
+        { 120,  881},
+        { 517,  881},
+        { 517,  331},
+        { 766,  331},
+        { 766,  702},
+        {1000,  702},
+        {1000,  160},
+        {1259,  160},
+        {1259,  941},
+        { 898,  941},
+        { 898, 1080},
+    }, 46.0f);
+    return p;
 }
 
-SDL_FPoint shotTarget(int k) { return shotPaths()[k].target; }
-int shotLaunch(int k) { return shotPaths()[k].launch; }
+// ============================================================================
+// 5. Game Data Types
+// ============================================================================
 
-struct CursorPose {
-    SDL_FPoint pos;
-    bool pressed;
+enum class BloonKind {
+    RED, BLUE, GREEN, YELLOW, BLACK, CAMO, IRON, ZEPPELIN
 };
 
-CursorPose cursorAt(int f)
-{
-    CursorPose c{CURSOR_KEYS[0].pos, false};
-    for (size_t i = 0; i < std::size(CURSOR_KEYS); ++i) {
-        const CursorKey& k = CURSOR_KEYS[i];
-        if (k.click && f >= k.frame && f < k.frame + CLICK_FRAMES) c.pressed = true;
-        if (f < k.frame) {                          // between key i-1 and key i
-            if (i == 0) break;
-            const CursorKey& p = CURSOR_KEYS[i - 1];
-            c.pos = lerp(p.pos, k.pos, smoothstep(float(f - p.frame) / float(k.frame - p.frame)));
-            return c;
+struct BloonSpec {
+    int hp;
+    float speed;      // px/frame along path
+    float size;       // visual diameter (ignored for Zeppelin)
+    int reward;       // cash on pop (per hit/pop)
+    int leakDamage;   // lives lost on escape
+    SDL_Color tint;   // used for TEX_BLOON
+};
+
+constexpr BloonSpec bloonSpec(BloonKind k) {
+    switch (k) {
+        case BloonKind::RED:      return {  1, 2.3f, 44.0f,  1,  1, {235,  45,  45, 255}};
+        case BloonKind::BLUE:     return {  1, 2.8f, 46.0f,  2,  2, { 45, 130, 245, 255}};
+        case BloonKind::GREEN:    return {  1, 3.2f, 48.0f,  3,  3, { 55, 200,  75, 255}};
+        case BloonKind::YELLOW:   return {  1, 4.0f, 50.0f,  4,  4, {252, 220,  45, 255}};
+        case BloonKind::BLACK:    return {  1, 3.0f, 48.0f,  6,  5, { 48,  48,  58, 255}};
+        case BloonKind::CAMO:     return {  2, 3.4f, 56.0f,  8,  6, {255, 255, 255, 255}};
+        case BloonKind::IRON:     return {  4, 2.5f, 58.0f, 12,  8, {255, 255, 255, 255}};
+        case BloonKind::ZEPPELIN: return {350, 3.2f, 220.0f, 120, 60, {255, 255, 255, 255}};
+    }
+    return {1, 2.0f, 44.0f, 1, 1, {255, 255, 255, 255}};
+}
+
+enum class TowerKind {
+    DART, DART_FAST, CANNON, CANNON_FAST, BOAT_DART, BOAT_DART_FAST, BOAT_CANNON, BOAT_CANNON_FAST
+};
+
+struct TowerSpec {
+    const char* name;
+    Tex tex;
+    int cost;
+    float range;
+    int cooldown;     // frames between shots
+    float projSpeed;
+    int damage;
+    float splash;     // 0 = single target
+    bool water;
+    bool fast;
+};
+
+constexpr TowerSpec towerSpec(TowerKind k) {
+    switch (k) {
+        case TowerKind::DART:             return {"Dart Monkey",   TEX_TOWER_DART,             150, 220.0f, 26, 17.0f, 1,   0.0f, false, false};
+        case TowerKind::DART_FAST:        return {"Fast Monkey",   TEX_TOWER_DART_FAST,        250, 255.0f, 12, 20.0f, 2,   0.0f, false, true};
+        case TowerKind::CANNON:           return {"Bomb Cannon",   TEX_TOWER_CANNON,           250, 210.0f, 50, 12.0f, 3,  95.0f, false, false};
+        case TowerKind::CANNON_FAST:      return {"Fast Cannon",   TEX_TOWER_CANNON_FAST,      350, 235.0f, 26, 14.0f, 5, 115.0f, false, true};
+        case TowerKind::BOAT_DART:        return {"Monkey Boat",   TEX_TOWER_BOAT_DART,        250, 265.0f, 22, 18.0f, 2,   0.0f, true,  false};
+        case TowerKind::BOAT_DART_FAST:   return {"Fast Boat",     TEX_TOWER_BOAT_DART_FAST,   350, 290.0f, 11, 22.0f, 3,   0.0f, true,  true};
+        case TowerKind::BOAT_CANNON:      return {"Cannon Boat",   TEX_TOWER_BOAT_CANNON,      350, 250.0f, 44, 13.0f, 4, 105.0f, true,  false};
+        case TowerKind::BOAT_CANNON_FAST: return {"Fast C-Boat",   TEX_TOWER_BOAT_CANNON_FAST, 450, 275.0f, 24, 15.0f, 6, 120.0f, true,  true};
+    }
+    return {"Dart Monkey", TEX_TOWER_DART, 150, 200.0f, 28, 16.0f, 1, 0.0f, false, false};
+}
+
+constexpr int BOOTS_UPGRADE_COST = 200;
+
+struct Bloon {
+    BloonKind kind;
+    float dist = 0.0f;
+    float speedMul = 1.0f;
+    int hp = 1;
+    int maxHp = 1;
+    int hitFlash = 0;
+    bool alive = true;
+    int animOffset = 0;
+};
+
+struct Tower {
+    TowerKind kind;
+    Vec2 pos;
+    double angle = 0.0;
+    int cd = 0;
+    int animTimer = 0;   // > 0 plays 4-frame attack animation
+};
+
+struct Projectile {
+    Vec2 pos;
+    Vec2 vel;
+    float radius = 26.0f;
+    int damage = 1;
+    float splash = 0.0f;
+    bool isBomb = false;
+    bool fromPlayer = false;
+    int life = 90;
+    int targetIdx = -1;
+};
+
+enum class FxKind { POP, EXPLOSION, SPARKLE, DUST };
+
+struct Fx {
+    FxKind kind;
+    Vec2 pos;
+    int age = 0;
+    int maxAge = 24;
+    float size = 90.0f;
+    SDL_Color tint{255, 255, 255, 255};
+};
+
+struct FloatText {
+    std::string text;
+    Vec2 pos;
+    SDL_Color color;
+    int age = 0;
+    int maxAge = 55;
+    float scale = 2.0f;
+};
+
+struct SpawnEntry {
+    int atFrame; // relative to wave start
+    BloonKind kind;
+    float speedMul = 1.0f;
+};
+
+// ============================================================================
+// 6. Scripted Director & Simulation State
+// ============================================================================
+
+enum class Phase {
+    MAP_SELECT,
+    R1_SETUP,
+    R1_COMBAT,
+    UPGRADE_SHOW,
+    R2_SETUP,
+    R2_COMBAT,
+    R3_SETUP,
+    R3_COMBAT,
+    DEFEAT,
+};
+
+struct PlayerWaypoint {
+    Vec2 pos;
+    bool jump;       // true = leap over the path from previous pos to this pos
+    int waitFrames;  // pause at waypoint while fighting
+};
+
+struct PlacementAction {
+    int shopSlot;    // 0..3 index in CARD_RECTS
+    TowerKind kind;
+    Vec2 pos;
+    int startFrame;  // relative to setup phase start
+    int placeFrame;  // relative to setup phase start
+    bool showInvalidHint = false; // briefly hover grass before entering pond
+};
+
+struct Sim {
+    Path path = makeMeadowPath();
+    Rng rng;
+    int frame = 0;
+    Phase phase = Phase::MAP_SELECT;
+    int phaseFrame = 0;
+
+    int money = 700;
+    int lives = 100;
+    int round = 0; // 1..3 once map starts
+    int totalPops = 0;
+    bool hasGoldenBoots = false;
+    bool startPressed = false;
+    int damageFlash = 0;
+    int shakeFrames = 0;
+    bool zeppelinAnnounced = false;
+    bool zeppelinPopped = false;
+
+    // Cursor (scripted pointer)
+    Vec2 cursorPos{960, 880};
+    bool cursorPressed = false;
+    int dragActive = 0; // 0 none, 1 valid, -1 invalid
+    TowerKind dragKind = TowerKind::DART;
+    Vec2 dragPos{};
+
+    // Map select highlight
+    int hoveredMap = -1;
+    int selectedMap = -1;
+    bool playPressed = false;
+
+    // Player character
+    Vec2 playerPos{405, 430};
+    Vec2 playerStart{};
+    int playerDir = 1; // 0=up, 1=down, 2=right, 3=left
+    int playerWalkTick = 0;
+    bool playerMoving = false;
+    int playerShootCd = 0;
+    int playerShootAnim = 0;
+    bool playerJumping = false;
+    Vec2 jumpFrom{}, jumpTo{};
+    int jumpT = 0, jumpDur = 28;
+    float jumpZ = 0.0f;
+
+    // Waypoint patrol queue
+    std::vector<PlayerWaypoint> route;
+    size_t routeIdx = 0;
+    int waitTimer = 0;
+
+    // Entities
+    std::vector<Bloon> bloons;
+    std::vector<Tower> towers;
+    std::vector<Projectile> projs;
+    std::vector<Fx> fxs;
+    std::vector<FloatText> texts;
+
+    // Spawning
+    std::vector<SpawnEntry> wave;
+    size_t waveIdx = 0;
+
+    // Banner text (for round complete / upgrade / zeppelin)
+    std::string bannerLine1;
+    std::string bannerLine2;
+    SDL_Color bannerColor{255, 225, 95, 255};
+    int bannerTimer = 0;
+
+    // Current setup sequence
+    std::vector<PlacementAction> actions;
+
+    // ---------------- Script helpers ----------------
+
+    void reset() {
+        *this = Sim{};
+        path = makeMeadowPath();
+    }
+
+    void enterPhase(Phase p) {
+        phase = p;
+        phaseFrame = 0;
+        dragActive = 0;
+        startPressed = false;
+        cursorPressed = false;
+        actions.clear();
+
+        if (p == Phase::R1_SETUP) {
+            round = 1;
+            money = 700;
+            lives = 100;
+            playerPos = {405, 420};
+            playerDir = 1;
+            actions = {
+                {0, TowerKind::DART,   {395, 315},  20,  90, false},
+                {1, TowerKind::CANNON, {635, 465}, 105, 175, false},
+            };
+        } else if (p == Phase::R1_COMBAT) {
+            wave.clear();
+            waveIdx = 0;
+            int t = 10;
+            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::RED});    t += 32; }
+            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::BLUE});   t += 30; }
+            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::GREEN});  t += 28; }
+            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::YELLOW}); t += 24; }
+            for (int i = 0; i < 3; ++i) { wave.push_back({t, BloonKind::BLACK});  t += 36; }
+            route = {
+                {{405, 390}, false, 45},
+                {{405, 580}, false, 55},
+                {{405, 720}, false, 55},
+                {{405, 440}, false, 50},
+            };
+            routeIdx = 0; waitTimer = 0;
+        } else if (p == Phase::UPGRADE_SHOW) {
+            bannerLine1 = "ROUND 1 COMPLETE!";
+            bannerLine2 = "BONUS +$250";
+            bannerColor = {255, 225, 95, 255};
+            bannerTimer = 85;
+            money += 250;
+            route.clear();
+        } else if (p == Phase::R2_SETUP) {
+            round = 2;
+            actions = {
+                {2, TowerKind::BOAT_DART, {1130, 495}, 25, 145, true},
+            };
+        } else if (p == Phase::R2_COMBAT) {
+            wave.clear();
+            waveIdx = 0;
+            int t = 10;
+            for (int i = 0; i < 8; ++i)  { wave.push_back({t, BloonKind::BLUE});   t += 22; }
+            for (int i = 0; i < 8; ++i)  { wave.push_back({t, BloonKind::YELLOW}); t += 20; }
+            for (int i = 0; i < 10; ++i) { wave.push_back({t, BloonKind::CAMO});   t += 26; }
+            for (int i = 0; i < 8; ++i)  { wave.push_back({t, BloonKind::IRON});   t += 34; }
+            for (int i = 0; i < 6; ++i)  { wave.push_back({t, BloonKind::CAMO});   t += 20; }
+            // Show off golden boots: fast sprints + jumping RIGHT OVER the path!
+            route = {
+                {{410, 620}, false, 20},
+                {{620, 620}, true,  35}, // jump over V3 path (x=517)!
+                {{645, 490}, false, 30},
+                {{880, 390}, true,  35}, // jump over V4 path (x=766)!
+                {{645, 530}, true,  30}, // jump back over V4!
+                {{410, 560}, true,  30}, // jump back over V3!
+            };
+            routeIdx = 0; waitTimer = 0;
+        } else if (p == Phase::R3_SETUP) {
+            round = 3;
+            // The scripted round bonus makes the five planned purchases total the budget.
+            constexpr int roundBonus = 828;
+            bannerLine1 = "ROUND 2 COMPLETE!";
+            bannerLine2 = "BONUS +$" + std::to_string(roundBonus);
+            bannerColor = {255, 225, 95, 255};
+            bannerTimer = 75;
+            money += roundBonus;
+            // Spend EVERYTHING down to $0 on upgraded/fast towers and boats!
+            actions = {
+                {3, TowerKind::BOAT_CANNON_FAST, {1130, 645},  35,  95, false},
+                {2, TowerKind::BOAT_DART_FAST,   { 880, 492}, 105, 160, false},
+                {0, TowerKind::DART_FAST,        { 410, 560}, 170, 215, false},
+                {1, TowerKind::CANNON_FAST,      { 635, 620}, 225, 270, false},
+                {0, TowerKind::DART_FAST,        { 665, 795}, 280, 325, false},
+            };
+        } else if (p == Phase::R3_COMBAT) {
+            wave.clear();
+            waveIdx = 0;
+            zeppelinAnnounced = false;
+            zeppelinPopped = false;
+            // Tightly packed opening swarm
+            int t = 8;
+            for (int i = 0; i < 18; ++i) { wave.push_back({t, BloonKind::YELLOW, 1.15f}); t += 10; }
+            for (int i = 0; i < 14; ++i) { wave.push_back({t, BloonKind::CAMO,   1.18f}); t += 12; }
+            for (int i = 0; i < 12; ++i) { wave.push_back({t, BloonKind::IRON,   1.12f}); t += 14; }
+            // THE ZEPPELIN BOSS!
+            wave.push_back({t + 15, BloonKind::ZEPPELIN, 1.0f});
+            // Relentless backup swarm behind & around the Zeppelin
+            int t2 = t + 50;
+            for (int i = 0; i < 25; ++i) { wave.push_back({t2, BloonKind::YELLOW, 1.25f}); t2 += 9; }
+            for (int i = 0; i < 22; ++i) { wave.push_back({t2, BloonKind::CAMO,   1.25f}); t2 += 10; }
+            for (int i = 0; i < 20; ++i) { wave.push_back({t2, BloonKind::IRON,   1.20f}); t2 += 11; }
+            for (int i = 0; i < 30; ++i) { wave.push_back({t2, BloonKind::BLACK,  1.28f}); t2 += 7; }
+            for (int i = 0; i < 40; ++i) { wave.push_back({t2, BloonKind::RED,    1.45f}); t2 += 5; }
+            route = {
+                {{625, 620}, true,  20},
+                {{880, 390}, true,  25},
+                {{890, 810}, true,  35},
+                {{660, 770}, false, 30},
+                {{410, 620}, true,  25},
+            };
+            routeIdx = 0; waitTimer = 0;
+        } else if (p == Phase::DEFEAT) {
+            bannerTimer = 0;
+            cursorPressed = false;
         }
-        c.pos = k.pos;                              // at or past the last key
     }
-    return c;
-}
 
-int moneyAt(int f)
-{
-    int money = START_MONEY;
-    for (const Tower& t : TOWERS)
-        if (f >= t.placeFrame) money -= KINDS[t.kind].cost;
-    for (int s = 0; s < SEG_COUNT; ++s)             // $1 per popped layer
-        if (f >= segEnd(s)) ++money;
-    for (int r = 0; r < ROUND_COUNT; ++r)           // round bonuses
-        if (f >= roundEnd(r)) money += ROUNDS[r].bonus;
-    return money;
-}
+    Vec2 centerOf(SDL_FRect r) const { return {r.x + r.w * 0.5f, r.y + r.h * 0.5f}; }
 
-int currentRound(int f)                             // 0-based; advances when Start is clicked
-{
-    int r = 0;
-    while (r + 1 < ROUND_COUNT && f >= ROUNDS[r + 1].startClick) ++r;
-    return r;
-}
-
-const char* phaseAt(int f)
-{
-    const int r = currentRound(f);
-    if (f < ROUNDS[r].startClick) return "Building";
-    if (f < roundEnd(r)) return "Playing";
-    return r == ROUND_COUNT - 1 ? "Victory!" : "Building";
-}
-
-// The tower turns toward the target of its next shot (keeps tracking it until the hit);
-// between targets it keeps facing the last one.
-double towerAngle(TowerId t, int f)
-{
-    double angle = 0.0;                             // facing up until the first target appears
-    for (int k = 0; k < SHOT_COUNT; ++k) {
-        if (SHOTS[k].tower != t) continue;
-        const int s = SHOTS[k].target;
-        if (f < segStart(s)) break;                 // next target not on the map yet
-        angle = facingAngle(TOWERS[t].pos, segPos(s, std::min(f, SHOTS[k].hitFrame)));
-        if (f < SHOTS[k].hitFrame) break;           // this is the shot being aimed now
+    void spawnFx(FxKind k, Vec2 pos, float size, int maxAge, SDL_Color tint = {255, 255, 255, 255}) {
+        fxs.push_back({k, pos, 0, maxAge, size, tint});
     }
-    return angle;
-}
 
-// Throw / fire animation: starts 2 animation frames before the launch, so the release
-// frame (sheet frame 2) coincides with the projectile leaving the tower.
-int towerFrame(TowerId t, int f)
-{
-    const int lead = 2 * TOWER_SHEET.ticksPerFrame;
-    for (int k = 0; k < SHOT_COUNT; ++k) {
-        if (SHOTS[k].tower != t) continue;
-        const int begin = shotLaunch(k) - lead;
-        if (f >= begin && f < begin + TOWER_SHEET.frames * TOWER_SHEET.ticksPerFrame)
-            return (f - begin) / TOWER_SHEET.ticksPerFrame;
+    void spawnText(const std::string& text, Vec2 pos, SDL_Color col, float scale = 2.0f, int maxAge = 50) {
+        texts.push_back({text, pos, col, 0, maxAge, scale});
     }
-    return 0;
-}
 
-// Debug-build check of the hand-written numbers: every target in range at launch, every
-// bloon popped by a bomb inside the explosion, and no bloon reaching the end of the path.
-// Prints a line per problem; prints nothing when the script is consistent.
-void validateScript()
-{
-#ifndef NDEBUG
-    for (int k = 0; k < SHOT_COUNT; ++k) {
-        const SDL_FPoint from = TOWERS[SHOTS[k].tower].pos;
-        const float d = distance(from, segPos(SHOTS[k].target, shotLaunch(k)));
-        if (d > kindOf(SHOTS[k].tower).range)
-            std::cout << "script: shot " << k << " target out of range (" << d << ")\n";
-        if (segEnd(SHOTS[k].target) != SHOTS[k].hitFrame)
-            std::cout << "script: shot " << k << " does not pop its own target\n";
+    void placeTower(TowerKind kind, Vec2 pos) {
+        TowerSpec sp = towerSpec(kind);
+        if (money < sp.cost) return;
+        money -= sp.cost;
+        towers.push_back({kind, pos, 0.0, 12, 0});
+        spawnFx(FxKind::SPARKLE, pos, 115.0f, 22, sp.water ? SDL_Color{120, 230, 255, 255} : SDL_Color{255, 240, 130, 255});
+        spawnText(sp.water ? "BOAT!" : (sp.fast ? "FAST!" : "-$" + std::to_string(sp.cost)),
+                  {pos.x, pos.y - 48}, sp.water ? SDL_Color{120, 235, 255, 255} : SDL_Color{255, 230, 100, 255}, 2.1f, 45);
     }
-    const float pathEnd = pathLengths().back();
-    for (int s = 0; s < SEG_COUNT; ++s) {
-        const int k = SEGS[s].endedBy;
-        const float r = kindOf(SHOTS[k].tower).splash;
-        if (r > 0 && distance(segPos(s, segEnd(s)), shotTarget(k)) > r)
-            std::cout << "script: segment " << s << " outside the splash of shot " << k << "\n";
-        if (segDistAt(s, segEnd(s)) >= pathEnd)
-            std::cout << "script: segment " << s << " escapes\n";
+
+    void burstZeppelin(Vec2 pos, float zDist) {
+        zeppelinPopped = true;
+        shakeFrames = 26;
+        bannerLine1 = "ZEPPELIN POPPED!";
+        bannerLine2 = "SWARM INCOMING!";
+        bannerColor = {255, 110, 75, 255};
+        bannerTimer = 110;
+
+        // Multi-explosion spectacle
+        for (int i = 0; i < 6; ++i) {
+            Vec2 off{rng.range(-85, 85), rng.range(-55, 55)};
+            spawnFx(FxKind::EXPLOSION, pos + off, rng.range(160, 250), 36);
+        }
+
+        // Release a huge wave of bloons directly onto the path!
+        const int totalChildren = 58;
+        for (int i = 0; i < totalChildren; ++i) {
+            BloonKind ck = BloonKind::YELLOW;
+            if (i < 10) ck = BloonKind::IRON;
+            else if (i < 22) ck = BloonKind::CAMO;
+            else if (i < 34) ck = BloonKind::BLACK;
+            else if (i < 46) ck = BloonKind::YELLOW;
+            else ck = BloonKind::BLUE;
+
+            BloonSpec sp = bloonSpec(ck);
+            float spread = (static_cast<float>(i) - totalChildren * 0.55f) * 20.0f;
+            float d = std::clamp(zDist + spread, 20.0f, path.total - 40.0f);
+            Bloon b;
+            b.kind = ck;
+            b.dist = d;
+            b.speedMul = rng.range(1.45f, 2.45f);
+            b.hp = sp.hp;
+            b.maxHp = sp.hp;
+            b.animOffset = int(rng.next() % 16);
+            bloons.push_back(b);
+        }
     }
-#endif
-}
+
+    void popBloon(Bloon& b) {
+        if (!b.alive) return;
+        b.alive = false;
+        ++totalPops;
+        const BloonSpec sp = bloonSpec(b.kind);
+        const float poppedDist = b.dist;
+        const float speedMul = b.speedMul;
+        const Vec2 pos = path.sample(poppedDist);
+        money += sp.reward;
+
+        if (b.kind == BloonKind::ZEPPELIN) {
+            burstZeppelin(pos, poppedDist);
+            return;
+        }
+
+        spawnFx(FxKind::POP, pos, b.kind == BloonKind::IRON ? 92.0f : 72.0f, 20);
+
+        // Layer splitting on pop (subtle, readable cascades)
+        BloonKind child = BloonKind::RED;
+        int count = 0;
+        if (b.kind == BloonKind::IRON) { child = BloonKind::BLACK; count = 1; }
+        else if (b.kind == BloonKind::BLACK) { child = BloonKind::YELLOW; count = 2; }
+        else if (b.kind == BloonKind::CAMO) { child = BloonKind::GREEN; count = 1; }
+        else if (b.kind == BloonKind::YELLOW) { child = BloonKind::BLUE; count = 1; }
+        else if (b.kind == BloonKind::GREEN) { child = BloonKind::BLUE; count = 1; }
+        else if (b.kind == BloonKind::BLUE) { child = BloonKind::RED; count = 1; }
+
+        for (int i = 0; i < count; ++i) {
+            BloonSpec cs = bloonSpec(child);
+            float off = count == 2 ? (i == 0 ? -16.0f : 16.0f) : 0.0f;
+            Bloon nb;
+            nb.kind = child;
+            nb.dist = std::clamp(poppedDist + off, 0.0f, path.total - 5.0f);
+            nb.speedMul = speedMul;
+            nb.hp = cs.hp;
+            nb.maxHp = cs.hp;
+            bloons.push_back(nb);
+        }
+    }
+
+    int pickTarget(Vec2 from, float range, bool preferZeppelin = false) const {
+        int best = -1;
+        float bestDist = -1.0f;
+        for (size_t i = 0; i < bloons.size(); ++i) {
+            const Bloon& b = bloons[i];
+            if (!b.alive) continue;
+            Vec2 bp = path.sample(b.dist);
+            if (dist(from, bp) > range) continue;
+            if (preferZeppelin && b.kind == BloonKind::ZEPPELIN) return static_cast<int>(i);
+            if (b.dist > bestDist) {
+                bestDist = b.dist;
+                best = static_cast<int>(i);
+            }
+        }
+        return best;
+    }
+
+    void stepSetupScript(Phase nextPhase, int endFrame) {
+        Vec2 rest{PANEL_X + 240.0f, 880.0f};
+        cursorPressed = false;
+        dragActive = 0;
+
+        Vec2 targetPos = rest;
+        int prevEnd = 0;
+        for (const auto& act : actions) {
+            Vec2 cardCenter = centerOf(CARD_RECTS[act.shopSlot]);
+            if (phaseFrame < act.startFrame) {
+                float t = float(phaseFrame - prevEnd) / float(std::max(1, act.startFrame - prevEnd));
+                cursorPos = lerp(rest, cardCenter, smoothstep(t));
+                return;
+            }
+            if (phaseFrame < act.placeFrame) {
+                float t = float(phaseFrame - act.startFrame) / float(std::max(1, act.placeFrame - act.startFrame));
+                dragKind = act.kind;
+                dragActive = 1;
+                if (act.showInvalidHint && t < 0.45f) {
+                    // Briefly drag over grass to demonstrate water-only validation!
+                    float u = smoothstep(t / 0.45f);
+                    cursorPos = lerp(cardCenter, {920, 340}, u);
+                    dragPos = cursorPos;
+                    dragActive = -1;
+                } else if (act.showInvalidHint) {
+                    float u = smoothstep((t - 0.45f) / 0.55f);
+                    cursorPos = lerp({920, 340}, act.pos, u);
+                    dragPos = cursorPos;
+                    dragActive = u > 0.72f ? 1 : -1;
+                } else {
+                    cursorPos = lerp(cardCenter, act.pos, smoothstep(t));
+                    dragPos = cursorPos;
+                }
+                if (phaseFrame < act.startFrame + 10) cursorPressed = true;
+                return;
+            }
+            if (phaseFrame == act.placeFrame) {
+                placeTower(act.kind, act.pos);
+                cursorPos = act.pos;
+                cursorPressed = true;
+                return;
+            }
+            rest = act.pos;
+            prevEnd = act.placeFrame;
+        }
+
+        // Move to Start button and press it
+        Vec2 startCenter = centerOf(START_BTN);
+        int clickFrame = endFrame - 18;
+        if (phaseFrame < clickFrame) {
+            float t = float(phaseFrame - prevEnd) / float(std::max(1, clickFrame - prevEnd));
+            cursorPos = lerp(rest, startCenter, smoothstep(t));
+        } else {
+            cursorPos = startCenter;
+            cursorPressed = true;
+            startPressed = true;
+        }
+        if (phaseFrame >= endFrame) {
+            enterPhase(nextPhase);
+        }
+    }
+
+    void stepPlayer() {
+        playerMoving = false;
+        if (playerShootCd > 0) --playerShootCd;
+        if (playerShootAnim > 0) --playerShootAnim;
+
+        // Jumping arc over the path!
+        if (playerJumping) {
+            ++jumpT;
+            float t = std::clamp(float(jumpT) / float(jumpDur), 0.0f, 1.0f);
+            playerPos = lerp(jumpFrom, jumpTo, t);
+            jumpZ = 4.0f * 130.0f * t * (1.0f - t);
+            Vec2 d = jumpTo - jumpFrom;
+            if (std::fabs(d.x) >= std::fabs(d.y)) playerDir = d.x >= 0 ? 2 : 3;
+            else playerDir = d.y >= 0 ? 1 : 0;
+            playerMoving = true;
+            if (jumpT % 3 == 0) spawnFx(FxKind::DUST, {playerPos.x, playerPos.y + 18}, 42.0f, 14, {255, 225, 110, 220});
+            if (jumpT >= jumpDur) {
+                playerJumping = false;
+                jumpZ = 0.0f;
+                spawnFx(FxKind::DUST, {playerPos.x, playerPos.y + 30}, 82.0f, 18, {235, 215, 175, 220});
+                ++routeIdx;
+                waitTimer = 18;
+            }
+            return;
+        }
+
+        // Patrol along scripted waypoints
+        if (!route.empty()) {
+            const auto& wp = route[routeIdx % route.size()];
+            float speed = hasGoldenBoots ? 5.6f : 2.5f;
+            if (waitTimer > 0) {
+                --waitTimer;
+            } else {
+                float d = dist(playerPos, wp.pos);
+                if (wp.jump && d > 18.0f) {
+                    playerJumping = true;
+                    jumpFrom = playerPos;
+                    jumpTo = wp.pos;
+                    jumpT = 0;
+                    jumpDur = 28;
+                    spawnText("JUMP!", {playerPos.x, playerPos.y - 68}, {255, 235, 95, 255}, 2.4f, 40);
+                    spawnFx(FxKind::DUST, {playerPos.x, playerPos.y + 30}, 70.0f, 16, {255, 225, 120, 220});
+                    return;
+                } else if (d <= speed) {
+                    playerPos = wp.pos;
+                    waitTimer = wp.waitFrames;
+                    routeIdx = (routeIdx + 1) % route.size();
+                } else {
+                    Vec2 dir = (wp.pos - playerPos) * (1.0f / d);
+                    playerPos = playerPos + dir * speed;
+                    playerMoving = true;
+                    ++playerWalkTick;
+                    if (std::fabs(dir.x) >= std::fabs(dir.y)) playerDir = dir.x >= 0 ? 2 : 3;
+                    else playerDir = dir.y >= 0 ? 1 : 0;
+                    if (hasGoldenBoots && playerWalkTick % 4 == 0) {
+                        spawnFx(FxKind::DUST, {playerPos.x - dir.x * 16, playerPos.y + 32}, 38.0f, 12, {255, 165, 55, 210});
+                    }
+                }
+            }
+        }
+
+        // Player shoots darts at bloons within range during combat
+        if (phase == Phase::R1_COMBAT || phase == Phase::R2_COMBAT || phase == Phase::R3_COMBAT) {
+            float range = hasGoldenBoots ? 340.0f : 285.0f;
+            int cdMax = (phase == Phase::R3_COMBAT) ? 10 : (hasGoldenBoots ? 13 : 19);
+            if (playerShootCd <= 0) {
+                int tgt = pickTarget(playerPos, range, true);
+                if (tgt >= 0) {
+                    Vec2 bp = path.sample(bloons[tgt].dist);
+                    Vec2 dir = bp - playerPos;
+                    float l = std::max(1.0f, len(dir));
+                    dir = dir * (1.0f / l);
+                    Projectile pr;
+                    pr.pos = playerPos + dir * 24.0f;
+                    pr.vel = dir * 20.0f;
+                    pr.radius = 28.0f;
+                    pr.damage = hasGoldenBoots ? 2 : 1;
+                    pr.fromPlayer = true;
+                    pr.life = 45;
+                    pr.targetIdx = tgt;
+                    projs.push_back(pr);
+                    playerShootCd = cdMax;
+                    playerShootAnim = 12;
+                    if (std::fabs(dir.x) >= std::fabs(dir.y)) playerDir = dir.x >= 0 ? 2 : 3;
+                    else playerDir = dir.y >= 0 ? 1 : 0;
+                }
+            }
+        }
+    }
+
+    void stepCombat() {
+        // Spawn scheduled bloons
+        while (waveIdx < wave.size() && phaseFrame >= wave[waveIdx].atFrame) {
+            const auto& e = wave[waveIdx++];
+            BloonSpec sp = bloonSpec(e.kind);
+            Bloon b;
+            b.kind = e.kind;
+            b.dist = 0.0f;
+            b.speedMul = e.speedMul;
+            b.hp = sp.hp;
+            b.maxHp = sp.hp;
+            b.animOffset = int(rng.next() % 16);
+            bloons.push_back(b);
+
+            if (e.kind == BloonKind::ZEPPELIN && !zeppelinAnnounced) {
+                zeppelinAnnounced = true;
+                bannerLine1 = "WARNING: ZEPPELIN!";
+                bannerLine2 = "FOCUS FIRE!";
+                bannerColor = {255, 95, 70, 255};
+                bannerTimer = 95;
+            }
+        }
+
+        // Move bloons
+        for (size_t i = 0; i < bloons.size(); ++i) {
+            Bloon& b = bloons[i];
+            if (!b.alive) continue;
+            if (b.hitFlash > 0) --b.hitFlash;
+            BloonSpec sp = bloonSpec(b.kind);
+            b.dist += sp.speed * b.speedMul;
+            if (b.dist >= path.total) {
+                b.alive = false;
+                lives = std::max(0, lives - sp.leakDamage);
+                damageFlash = 18;
+                shakeFrames = std::max(shakeFrames, 8);
+                if (lives == 0 && phase != Phase::DEFEAT) {
+                    enterPhase(Phase::DEFEAT);
+                    return;
+                }
+            }
+        }
+
+        // Towers target & fire
+        for (Tower& tw : towers) {
+            TowerSpec sp = towerSpec(tw.kind);
+            if (tw.animTimer > 0) --tw.animTimer;
+            if (tw.cd > 0) --tw.cd;
+            int tgt = pickTarget(tw.pos, sp.range, true);
+            if (tgt >= 0) {
+                Vec2 bp = path.sample(bloons[tgt].dist);
+                tw.angle = facingDegUp(tw.pos, bp);
+                if (tw.cd <= 0) {
+                    Vec2 dir = bp - tw.pos;
+                    float l = std::max(1.0f, len(dir));
+                    dir = dir * (1.0f / l);
+                    Projectile pr;
+                    pr.pos = tw.pos + dir * 24.0f;
+                    pr.vel = dir * sp.projSpeed;
+                    pr.radius = sp.splash > 0 ? 34.0f : 28.0f;
+                    pr.damage = sp.damage;
+                    pr.splash = sp.splash;
+                    pr.isBomb = sp.splash > 0;
+                    pr.life = 55;
+                    pr.targetIdx = tgt;
+                    projs.push_back(pr);
+                    tw.cd = sp.cooldown;
+                    tw.animTimer = 12;
+                }
+            }
+        }
+
+        // Move projectiles & resolve collisions
+        size_t bloonCountStart = bloons.size();
+        for (Projectile& pr : projs) {
+            if (pr.life <= 0) continue;
+            // Gentle homing onto original target for snappy hit feel on fast bloons
+            if (pr.targetIdx >= 0 && pr.targetIdx < int(bloonCountStart) && bloons[pr.targetIdx].alive) {
+                Vec2 bp = path.sample(bloons[pr.targetIdx].dist);
+                float spd = len(pr.vel);
+                Vec2 desired = bp - pr.pos;
+                float dl = len(desired);
+                if (dl > 1.0f) pr.vel = desired * (spd / dl);
+            }
+            pr.pos = pr.pos + pr.vel;
+            --pr.life;
+
+            // Check impact
+            int hitIdx = -1;
+            for (size_t i = 0; i < bloons.size(); ++i) {
+                if (!bloons[i].alive) continue;
+                float hitR = bloons[i].kind == BloonKind::ZEPPELIN ? 82.0f : (bloonSpec(bloons[i].kind).size * 0.48f);
+                if (dist(pr.pos, path.sample(bloons[i].dist)) <= hitR + (pr.isBomb ? 18.0f : 14.0f)) {
+                    hitIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (hitIdx >= 0) {
+                pr.life = 0;
+                if (pr.splash > 0.0f) {
+                    spawnFx(FxKind::EXPLOSION, pr.pos, pr.splash * 2.0f, 24);
+                    // Apply area damage to existing bloons (snapshot size so spawned children aren't insta-wiped)
+                    const size_t n = bloons.size();
+                    for (size_t i = 0; i < n; ++i) {
+                        if (!bloons[i].alive) continue;
+                        float rad = pr.splash + (bloons[i].kind == BloonKind::ZEPPELIN ? 65.0f : 16.0f);
+                        if (dist(pr.pos, path.sample(bloons[i].dist)) <= rad) {
+                            bloons[i].hp -= pr.damage;
+                            bloons[i].hitFlash = 4;
+                            if (bloons[i].hp <= 0) popBloon(bloons[i]);
+                        }
+                    }
+                } else {
+                    Bloon& b = bloons[hitIdx];
+                    b.hp -= pr.damage;
+                    b.hitFlash = 4;
+                    if (b.hp <= 0) popBloon(b);
+                    else if (b.kind == BloonKind::ZEPPELIN) spawnFx(FxKind::POP, pr.pos, 46.0f, 12);
+                }
+            }
+        }
+
+        // Compact surviving bloons and remap projectile targets to their new indices.
+        std::vector<int> targetIndices(bloons.size(), -1);
+        size_t aliveCount = 0;
+        for (size_t i = 0; i < bloons.size(); ++i) {
+            if (!bloons[i].alive) continue;
+            targetIndices[i] = static_cast<int>(aliveCount);
+            if (aliveCount != i) bloons[aliveCount] = bloons[i];
+            ++aliveCount;
+        }
+        bloons.resize(aliveCount);
+        for (Projectile& pr : projs) {
+            if (pr.targetIdx >= 0) pr.targetIdx = targetIndices[pr.targetIdx];
+        }
+        projs.erase(std::remove_if(projs.begin(), projs.end(), [](const Projectile& p) { return p.life <= 0; }), projs.end());
+
+        // Check wave completion for Rounds 1 and 2
+        if (waveIdx >= wave.size() && bloons.empty()) {
+            if (phase == Phase::R1_COMBAT) enterPhase(Phase::UPGRADE_SHOW);
+            else if (phase == Phase::R2_COMBAT) enterPhase(Phase::R3_SETUP);
+        }
+    }
+
+    void step() {
+        ++frame;
+        ++phaseFrame;
+        if (bannerTimer > 0) --bannerTimer;
+        if (damageFlash > 0) --damageFlash;
+        if (shakeFrames > 0) --shakeFrames;
+
+        // Update FX and floating texts
+        for (Fx& fx : fxs) ++fx.age;
+        fxs.erase(std::remove_if(fxs.begin(), fxs.end(), [](const Fx& x) { return x.age >= x.maxAge; }), fxs.end());
+        for (FloatText& t : texts) { ++t.age; t.pos.y -= 0.7f; }
+        texts.erase(std::remove_if(texts.begin(), texts.end(), [](const FloatText& x) { return x.age >= x.maxAge; }), texts.end());
+
+        switch (phase) {
+            case Phase::MAP_SELECT: {
+                cursorPressed = false;
+                playPressed = false;
+                Vec2 c0 = {960, 890};
+                Vec2 cDesert = centerOf(MAP_CARDS[1]);
+                Vec2 cSpace  = centerOf(MAP_CARDS[2]);
+                Vec2 cMeadow = centerOf(MAP_CARDS[0]);
+                Vec2 cPlay   = centerOf(PLAY_BTN);
+                if (phaseFrame < 48) {
+                    cursorPos = lerp(c0, cDesert, smoothstep(phaseFrame / 48.0f));
+                    hoveredMap = phaseFrame > 32 ? 1 : -1;
+                } else if (phaseFrame < 98) {
+                    cursorPos = lerp(cDesert, cSpace, smoothstep((phaseFrame - 48) / 50.0f));
+                    hoveredMap = phaseFrame > 74 ? 2 : 1;
+                } else if (phaseFrame < 148) {
+                    cursorPos = lerp(cSpace, cMeadow, smoothstep((phaseFrame - 98) / 50.0f));
+                    hoveredMap = phaseFrame > 125 ? 0 : 2;
+                } else if (phaseFrame < 168) {
+                    cursorPos = cMeadow;
+                    selectedMap = 0;
+                    hoveredMap = 0;
+                    cursorPressed = phaseFrame < 160;
+                } else if (phaseFrame < 214) {
+                    cursorPos = lerp(cMeadow, cPlay, smoothstep((phaseFrame - 168) / 46.0f));
+                } else {
+                    cursorPos = cPlay;
+                    cursorPressed = true;
+                    playPressed = true;
+                }
+                if (phaseFrame >= 232) enterPhase(Phase::R1_SETUP);
+                break;
+            }
+            case Phase::R1_SETUP:
+                stepPlayer();
+                stepSetupScript(Phase::R1_COMBAT, 225);
+                break;
+            case Phase::R1_COMBAT:
+                cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.08f);
+                cursorPressed = false;
+                stepPlayer();
+                stepCombat();
+                break;
+            case Phase::UPGRADE_SHOW: {
+                Vec2 bootsBtn = centerOf(BOOTS_CARD);
+                if (phaseFrame < 50) {
+                    cursorPos = lerp(cursorPos, bootsBtn, 0.12f);
+                    cursorPressed = false;
+                } else if (phaseFrame == 60) {
+                    cursorPressed = true;
+                    hasGoldenBoots = true;
+                    money = std::max(0, money - BOOTS_UPGRADE_COST);
+                    bannerLine1 = "GOLDEN BOOTS UNLOCKED!";
+                    bannerLine2 = "SPEED 2X + PATH JUMP!";
+                    bannerColor = {255, 220, 75, 255};
+                    bannerTimer = 110;
+                    spawnFx(FxKind::SPARKLE, playerPos, 170.0f, 34, {255, 225, 80, 255});
+                    spawnText("SPEED UP!", {playerPos.x, playerPos.y - 72}, {255, 235, 95, 255}, 2.4f, 65);
+                    // Queue a dramatic showcase sprint + path jump right after equipping!
+                    route = {
+                        {{420, 620}, false, 10},
+                        {{635, 620}, true,  25}, // JUMP RIGHT OVER V3 PATH!
+                        {{635, 490}, false, 20},
+                    };
+                    routeIdx = 0; waitTimer = 0;
+                } else if (phaseFrame < 75) {
+                    cursorPressed = true;
+                } else {
+                    cursorPressed = false;
+                    cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.06f);
+                }
+                stepPlayer();
+                if (phaseFrame >= 210) enterPhase(Phase::R2_SETUP);
+                break;
+            }
+            case Phase::R2_SETUP:
+                stepPlayer();
+                stepSetupScript(Phase::R2_COMBAT, 205);
+                break;
+            case Phase::R2_COMBAT:
+                cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.08f);
+                cursorPressed = false;
+                stepPlayer();
+                stepCombat();
+                break;
+            case Phase::R3_SETUP:
+                stepPlayer();
+                stepSetupScript(Phase::R3_COMBAT, 385);
+                break;
+            case Phase::R3_COMBAT:
+                cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.08f);
+                cursorPressed = false;
+                stepPlayer();
+                stepCombat();
+                break;
+            case Phase::DEFEAT:
+                // Hold cleanly on defeat screen
+                break;
+        }
+    }
+};
 
 // ============================================================================
-// 7. Drawing (back to front)
+// 7. Rendering Helpers
 // ============================================================================
 
-SDL_FRect centered(SDL_FPoint c, float w, float h) { return {c.x - w / 2, c.y - h / 2, w, h}; }
+void fillRect(SDL_Renderer* ren, SDL_FRect r, SDL_Color c) {
+    SDL_SetRenderDrawColor(ren, c.r, c.g, c.b, c.a);
+    SDL_RenderFillRect(ren, &r);
+}
 
-void drawText(SDL_Renderer* ren, float x, float y, const char* s)
-{
-    // SDL_RenderDebugText uses the draw color and an 8x8 font; the render scale
-    // enlarges it, so the position is given in scaled units. Reset scale afterwards.
-    SDL_SetRenderDrawColor(ren, TEXT_COLOR.r, TEXT_COLOR.g, TEXT_COLOR.b, TEXT_COLOR.a);
-    SDL_SetRenderScale(ren, TEXT_SCALE, TEXT_SCALE);
-    SDL_RenderDebugText(ren, x / TEXT_SCALE, y / TEXT_SCALE, s);
+void strokeRect(SDL_Renderer* ren, SDL_FRect r, SDL_Color c, float thick = 3.0f) {
+    SDL_SetRenderDrawColor(ren, c.r, c.g, c.b, c.a);
+    SDL_FRect top{r.x, r.y, r.w, thick};
+    SDL_FRect bot{r.x, r.y + r.h - thick, r.w, thick};
+    SDL_FRect lef{r.x, r.y, thick, r.h};
+    SDL_FRect rig{r.x + r.w - thick, r.y, thick, r.h};
+    SDL_RenderFillRect(ren, &top);
+    SDL_RenderFillRect(ren, &bot);
+    SDL_RenderFillRect(ren, &lef);
+    SDL_RenderFillRect(ren, &rig);
+}
+
+void drawText(SDL_Renderer* ren, float x, float y, const char* s, float scale = 2.0f,
+              SDL_Color col = {255, 248, 225, 255}, bool shadow = true) {
+    SDL_SetRenderScale(ren, scale, scale);
+    if (shadow) {
+        SDL_SetRenderDrawColor(ren, 20, 12, 6, 220);
+        SDL_RenderDebugText(ren, (x + scale) / scale, (y + scale) / scale, s);
+    }
+    SDL_SetRenderDrawColor(ren, col.r, col.g, col.b, col.a);
+    SDL_RenderDebugText(ren, x / scale, y / scale, s);
     SDL_SetRenderScale(ren, 1.0f, 1.0f);
 }
 
-void drawTextCentered(SDL_Renderer* ren, float cx, float y, const char* s)
-{
-    drawText(ren, cx - CHAR_W * float(std::strlen(s)) / 2, y, s);
+void drawTextCentered(SDL_Renderer* ren, float cx, float y, const char* s, float scale = 2.0f,
+                      SDL_Color col = {255, 248, 225, 255}, bool shadow = true) {
+    const float w = float(std::strlen(s)) * 8.0f * scale;
+    drawText(ren, cx - w * 0.5f, y, s, scale, col, shadow);
 }
 
-// One animation frame of a one-shot effect that started at frame 'start' (if still playing).
-void drawEffect(SDL_Renderer* ren, SDL_Texture* tex, const Sheet& sh, int start, int f,
-                SDL_FPoint at, float size)
-{
-    if (f < start) return;
-    const int i = (f - start) / sh.ticksPerFrame;
-    if (i >= sh.frames) return;
-    const SDL_FRect src = cell(sh, i), dst = centered(at, size, size);
-    SDL_RenderTexture(ren, tex, &src, &dst);
-}
-
-void drawBloons(SDL_Renderer* ren, const Assets& a, int f)
-{
-    for (int s = SEG_COUNT - 1; s >= 0; --s) {      // later spawns underneath earlier ones
-        if (!segAlive(s, f)) continue;
-        const SDL_Color c = LAYERS[SEGS[s].layer].color;
-        SDL_SetTextureColorMod(a[TEX_BLOON], c.r, c.g, c.b);
-        const SDL_FRect dst = centered(segPos(s, f), BLOON_SIZE, BLOON_SIZE);
-        SDL_RenderTexture(ren, a[TEX_BLOON], nullptr, &dst);
-    }
-    SDL_SetTextureColorMod(a[TEX_BLOON], 255, 255, 255);
-}
-
-void drawTowers(SDL_Renderer* ren, const Assets& a, int f)
-{
-    for (int t = 0; t < TOWER_COUNT; ++t) {
-        if (f < TOWERS[t].placeFrame) continue;
-        const SDL_FRect src = cell(TOWER_SHEET, towerFrame(TowerId(t), f));
-        const SDL_FRect dst = centered(TOWERS[t].pos, TOWER_SIZE, TOWER_SIZE);
-        SDL_RenderTextureRotated(ren, a[KIND_SHEET[TOWERS[t].kind]], &src, &dst,
-                                 towerAngle(TowerId(t), f), nullptr, SDL_FLIP_NONE);
+// Crisp bitmap digits from assets/fonts/font_digits_sheet.png: "0123456789/$" (12 cells of 48x64)
+void drawDigits(SDL_Renderer* ren, const Assets& a, float x, float y, const std::string& s, float height = 42.0f) {
+    const float cellW = 48.0f, cellH = 64.0f;
+    const float w = height * (cellW / cellH);
+    const float adv = w * 0.86f;
+    for (char ch : s) {
+        int idx = -1;
+        if (ch >= '0' && ch <= '9') idx = ch - '0';
+        else if (ch == '/') idx = 10;
+        else if (ch == '$') idx = 11;
+        if (idx >= 0) {
+            SDL_FRect src{idx * cellW, 0, cellW, cellH};
+            SDL_FRect dst{x, y, w, height};
+            SDL_RenderTexture(ren, a[TEX_DIGITS], &src, &dst);
+        }
+        x += adv;
     }
 }
 
-void drawProjectiles(SDL_Renderer* ren, const Assets& a, int f)
-{
-    for (int k = 0; k < SHOT_COUNT; ++k) {
-        const int launch = shotLaunch(k), hit = SHOTS[k].hitFrame;
-        if (f < launch || f >= hit) continue;
-        const SDL_FPoint from = TOWERS[SHOTS[k].tower].pos, to = shotTarget(k);
-        const SDL_FPoint at = lerp(from, to, float(f - launch) / float(hit - launch));
-        if (TOWERS[SHOTS[k].tower].kind == MONKEY) {
-            const SDL_FRect dst = centered(at, 16, 48);
-            SDL_RenderTextureRotated(ren, a[TEX_DART], nullptr, &dst, facingAngle(from, to),
-                                     nullptr, SDL_FLIP_NONE);
-        } else {
-            const SDL_FRect dst = centered(at, 32, 32);
-            SDL_RenderTexture(ren, a[TEX_BOMB], nullptr, &dst);
+void drawShadow(SDL_Renderer* ren, const Assets& a, Vec2 pos, float w, float h, Uint8 alpha = 95) {
+    SDL_SetTextureColorMod(a[TEX_RANGE_RING], 0, 0, 0);
+    SDL_SetTextureAlphaMod(a[TEX_RANGE_RING], alpha);
+    SDL_FRect dst = centered(pos, w, h);
+    SDL_RenderTexture(ren, a[TEX_RANGE_RING], nullptr, &dst);
+    SDL_SetTextureColorMod(a[TEX_RANGE_RING], 255, 255, 255);
+    SDL_SetTextureAlphaMod(a[TEX_RANGE_RING], 255);
+}
+
+// Cartoon vector pointer cursor (white arrow with thick dark outline + click ring)
+void drawCursor(SDL_Renderer* ren, Vec2 pos, bool pressed) {
+    if (pressed) {
+        SDL_SetRenderDrawColor(ren, 255, 235, 110, 175);
+        SDL_FRect ring{pos.x - 18, pos.y - 18, 36, 36};
+        strokeRect(ren, ring, {255, 235, 110, 190}, 3.0f);
+    }
+    const float s = pressed ? 0.88f : 1.0f;
+    const SDL_FPoint p[6] = {
+        {pos.x,          pos.y},
+        {pos.x + 28 * s, pos.y + 18 * s},
+        {pos.x + 15 * s, pos.y + 21 * s},
+        {pos.x + 21 * s, pos.y + 34 * s},
+        {pos.x + 13 * s, pos.y + 37 * s},
+        {pos.x + 7  * s, pos.y + 24 * s},
+    };
+    SDL_FColor fill{1.0f, 1.0f, 1.0f, 1.0f};
+    SDL_FColor outline{0.08f, 0.05f, 0.03f, 1.0f};
+
+    // Simple dark border triangles drawn slightly expanded
+    auto tri = [&](SDL_FPoint a, SDL_FPoint b, SDL_FPoint c, SDL_FColor col) {
+        SDL_Vertex v[3] = {{a, col, {0, 0}}, {b, col, {0, 0}}, {c, col, {0, 0}}};
+        SDL_RenderGeometry(ren, nullptr, v, 3, nullptr, 0);
+    };
+    Vec2 ctr{pos.x + 13 * s, pos.y + 18 * s};
+    SDL_FPoint po[6];
+    for (int i = 0; i < 6; ++i) {
+        Vec2 d{p[i].x - ctr.x, p[i].y - ctr.y};
+        float l = std::max(1.0f, len(d));
+        po[i] = {p[i].x + d.x / l * 3.5f, p[i].y + d.y / l * 3.5f};
+    }
+    tri(po[0], po[1], po[2], outline);
+    tri(po[0], po[2], po[5], outline);
+    tri(po[5], po[2], po[3], outline);
+    tri(po[5], po[3], po[4], outline);
+    tri(po[0], po[5], {pos.x - 2, pos.y + 32 * s}, outline);
+
+    tri(p[0], p[1], p[2], fill);
+    tri(p[0], p[2], p[5], fill);
+    tri(p[5], p[2], p[3], fill);
+    tri(p[5], p[3], p[4], fill);
+    tri(p[0], p[5], {pos.x + 1 * s, pos.y + 30 * s}, fill);
+}
+
+// ============================================================================
+// 8. Scene Drawing
+// ============================================================================
+
+void drawMapSelect(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    // Dimmed scenic meadow backdrop behind map select
+    SDL_RenderTexture(ren, a[TEX_MAP_MEADOW], nullptr, nullptr);
+    fillRect(ren, {0, 0, float(LOGICAL_W), float(LOGICAL_H)}, {28, 18, 10, 195});
+
+    // Header banner
+    SDL_FRect hdr{520, 62, 880, 118};
+    SDL_RenderTexture(ren, a[TEX_SHOP_CARD], nullptr, &hdr);
+    drawTextCentered(ren, 960, 96, "SELECT A MAP", 5.0f, {68, 38, 18, 255}, false);
+
+    constexpr Tex MAP_TEXS[3] = {TEX_MAP_MEADOW, TEX_MAP_DESERT, TEX_MAP_SPACE};
+    constexpr const char* MAP_NAMES[3] = {"MEADOW", "DESERT", "SPACE"};
+    constexpr const char* MAP_TAGS[3]  = {"GRASS & PONDS", "OASIS CANYON", "ORBIT STATION"};
+
+    for (int i = 0; i < 3; ++i) {
+        SDL_FRect r = MAP_CARDS[i];
+        bool hov = (sim.hoveredMap == i);
+        bool sel = (sim.selectedMap == i);
+        if (hov || sel) {
+            r.x -= 8; r.y -= 8; r.w += 16; r.h += 16;
+        }
+        // Wooden frame behind map thumbnail
+        SDL_FRect frame{r.x - 14, r.y - 14, r.w + 28, r.h + 88};
+        fillRect(ren, frame, sel ? SDL_Color{250, 200, 55, 255} : (hov ? SDL_Color{185, 145, 95, 255} : SDL_Color{96, 62, 34, 255}));
+        strokeRect(ren, frame, {38, 22, 10, 255}, 5.0f);
+        SDL_RenderTexture(ren, a[MAP_TEXS[i]], nullptr, &r);
+        drawTextCentered(ren, r.x + r.w * 0.5f, r.y + r.h + 14, MAP_NAMES[i], 3.2f,
+                         sel ? SDL_Color{55, 30, 8, 255} : SDL_Color{255, 244, 215, 255}, !sel);
+        drawTextCentered(ren, r.x + r.w * 0.5f, r.y + r.h + 46, MAP_TAGS[i], 1.8f,
+                         sel ? SDL_Color{80, 48, 16, 255} : SDL_Color{215, 198, 165, 255}, false);
+    }
+
+    // Play button
+    SDL_FRect pb = PLAY_BTN;
+    if (sim.playPressed) { pb.y += 4; }
+    SDL_RenderTexture(ren, a[TEX_BTN_PLAY], nullptr, &pb);
+    if (sim.selectedMap < 0) {
+        fillRect(ren, pb, {0, 0, 0, 80});
+    }
+
+    drawTextCentered(ren, 960, 922, "BLOONS TD - GAMEPLAY MOCK-UP", 2.4f, {235, 215, 175, 220});
+    drawCursor(ren, sim.cursorPos, sim.cursorPressed);
+}
+
+void drawBloons(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    // Draw smaller bloons first, Zeppelin on top so it dominates visually
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const Bloon& b : sim.bloons) {
+            if (!b.alive) continue;
+            bool isZep = (b.kind == BloonKind::ZEPPELIN);
+            if ((pass == 0 && isZep) || (pass == 1 && !isZep)) continue;
+
+            Vec2 pos = sim.path.sample(b.dist);
+            if (isZep) {
+                Vec2 tan = sim.path.tangent(b.dist);
+                int col = ((sim.frame + b.animOffset) / 5) % 4;
+                SDL_FRect src{col * 672.0f, 500.0f, 672.0f, 520.0f};
+                SDL_FRect dst = centered(pos, 232.0f, 180.0f);
+                drawShadow(ren, a, {pos.x, pos.y + 62}, 190.0f, 58.0f, 110);
+
+                SDL_FlipMode flip = tan.x < -0.15f ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE;
+                double ang = std::atan2(tan.y, std::fabs(tan.x)) * 180.0 / SDL_PI_D * 0.35;
+                if (flip == SDL_FLIP_HORIZONTAL) ang = -ang;
+
+                if (b.hitFlash > 0) SDL_SetTextureColorMod(a[TEX_ZEPPELIN], 255, 180, 180);
+                SDL_RenderTextureRotated(ren, a[TEX_ZEPPELIN], &src, &dst, ang, nullptr, flip);
+                SDL_SetTextureColorMod(a[TEX_ZEPPELIN], 255, 255, 255);
+
+                // Boss HP bar
+                const float bw = 180.0f, bh = 18.0f;
+                SDL_FRect bg{pos.x - bw * 0.5f, pos.y - 104.0f, bw, bh};
+                fillRect(ren, {bg.x - 3, bg.y - 3, bw + 6, bh + 6}, {25, 18, 12, 235});
+                float pct = std::clamp(float(b.hp) / float(b.maxHp), 0.0f, 1.0f);
+                SDL_Color hpCol = pct > 0.5f ? SDL_Color{80, 225, 85, 255}
+                                : pct > 0.25f ? SDL_Color{250, 200, 50, 255}
+                                : SDL_Color{240, 60, 50, 255};
+                fillRect(ren, {bg.x, bg.y, bw * pct, bh}, hpCol);
+                drawTextCentered(ren, pos.x, bg.y - 22.0f, "ZEPPELIN", 2.0f, {255, 230, 130, 255});
+            } else {
+                const BloonSpec sp = bloonSpec(b.kind);
+                drawShadow(ren, a, {pos.x, pos.y + sp.size * 0.42f}, sp.size * 0.62f, sp.size * 0.25f, 70);
+                SDL_FRect dst = centered(pos, sp.size, sp.size);
+                Tex t = TEX_BLOON;
+                if (b.kind == BloonKind::CAMO) t = TEX_BLOON_CAMO;
+                else if (b.kind == BloonKind::IRON) t = TEX_BLOON_IRON;
+
+                if (t == TEX_BLOON) {
+                    SDL_SetTextureColorMod(a[t], sp.tint.r, sp.tint.g, sp.tint.b);
+                    SDL_RenderTexture(ren, a[t], nullptr, &dst);
+                    SDL_SetTextureColorMod(a[t], 255, 255, 255);
+                } else {
+                    if (b.hitFlash > 0) SDL_SetTextureColorMod(a[t], 255, 175, 175);
+                    SDL_RenderTexture(ren, a[t], nullptr, &dst);
+                    SDL_SetTextureColorMod(a[t], 255, 255, 255);
+                }
+            }
         }
     }
 }
 
-void drawEffects(SDL_Renderer* ren, const Assets& a, int f)
-{
-    const int popFrames = POP_SHEET.frames * POP_SHEET.ticksPerFrame;
-    for (int s = 0; s < SEG_COUNT; ++s) {           // a pop where each layer ended
-        const int end = segEnd(s);
-        if (f < end || f >= end + popFrames) continue;   // check the time before computing the position
-        drawEffect(ren, a[TEX_POP], POP_SHEET, end, f, segPos(s, end), 72);
-    }
-    for (int k = 0; k < SHOT_COUNT; ++k) {          // a big explosion where each bomb landed
-        const float r = kindOf(SHOTS[k].tower).splash;
-        if (r > 0) drawEffect(ren, a[TEX_EXPLOSION], EXPLOSION_SHEET, SHOTS[k].hitFrame, f, shotTarget(k), 2 * r);
+void drawTowers(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    for (const Tower& tw : sim.towers) {
+        TowerSpec sp = towerSpec(tw.kind);
+        drawShadow(ren, a, {tw.pos.x, tw.pos.y + 34}, 88.0f, 36.0f, sp.water ? 55 : 85);
+        int cell = tw.animTimer > 0 ? ((12 - tw.animTimer) / 3) % 4 : 0;
+        SDL_FRect src{cell * 112.0f, 0.0f, 112.0f, 112.0f};
+        float sz = sp.water ? 104.0f : 94.0f;
+        SDL_FRect dst = centered(tw.pos, sz, sz);
+        SDL_RenderTextureRotated(ren, a[sp.tex], &src, &dst, tw.angle, nullptr, SDL_FLIP_NONE);
     }
 }
 
-void drawSidebar(SDL_Renderer* ren, const Assets& a, int f)
-{
-    char buf[32];
+void drawPlayer(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    // 4x4 spritesheets (2688x1512, cell 672x378): rows = UP, DOWN, RIGHT, LEFT
+    const int row = sim.playerDir;
+    const int col = sim.playerMoving ? ((sim.playerWalkTick / 5) % 4) : 0;
+    const SDL_FRect src{col * 672.0f, row * 378.0f, 672.0f, 378.0f};
 
-    // Stats panel: money, lives, round, phase
-    SDL_RenderTexture(ren, a[TEX_PANEL], nullptr, &STATS_PANEL);
-    const float x = STATS_PANEL.x + 36;
-    SDL_FRect icon{x, STATS_PANEL.y + 34, 32, 32};
-    SDL_RenderTexture(ren, a[TEX_COIN], nullptr, &icon);
-    std::snprintf(buf, sizeof buf, "%d", moneyAt(f));
-    drawText(ren, x + 44, icon.y + 8, buf);
+    // Ground shadow shrinks during jump!
+    float shScale = 1.0f - std::clamp(sim.jumpZ / 260.0f, 0.0f, 0.55f);
+    drawShadow(ren, a, {sim.playerPos.x, sim.playerPos.y + 42.0f}, 76.0f * shScale, 28.0f * shScale,
+               static_cast<Uint8>(110 * shScale));
 
-    icon.y += 42;
-    SDL_RenderTexture(ren, a[TEX_HEART], nullptr, &icon);
-    std::snprintf(buf, sizeof buf, "%d", START_LIVES);
-    drawText(ren, x + 44, icon.y + 8, buf);
+    Vec2 drawPos{sim.playerPos.x, sim.playerPos.y - sim.jumpZ};
+    SDL_FRect dst = centered(drawPos, 214.0f, 120.0f);
 
-    std::snprintf(buf, sizeof buf, "Round %d/%d", currentRound(f) + 1, ROUND_COUNT);
-    drawText(ren, x, STATS_PANEL.y + 126, buf);
-    drawText(ren, x, STATS_PANEL.y + 152, phaseAt(f));
-
-    // Shop panel: one slot per tower kind, frame 0 of its sprite sheet as the icon
-    SDL_RenderTexture(ren, a[TEX_PANEL], nullptr, &SHOP_PANEL);
-    drawTextCentered(ren, SHOP_PANEL.x + SHOP_PANEL.w / 2, SHOP_PANEL.y + 32, "SHOP");
-    const SDL_FRect src = cell(TOWER_SHEET, 0);
-    const SDL_FPoint slots[TOWER_KINDS] = {SHOP_MONKEY, SHOP_CANNON};
-    for (int k = 0; k < TOWER_KINDS; ++k) {
-        const SDL_FRect dst = centered(slots[k], SHOP_ICON, SHOP_ICON);
-        SDL_RenderTexture(ren, a[KIND_SHEET[k]], &src, &dst);
-        std::snprintf(buf, sizeof buf, "$%d", KINDS[k].cost);
-        drawTextCentered(ren, slots[k].x, slots[k].y + 52, buf);
+    // Body + hat + boots (all share identical 4x4 cell alignment)
+    SDL_RenderTexture(ren, a[TEX_CHAR_BODY], &src, &dst);
+    SDL_RenderTexture(ren, a[TEX_HAT_BASIC], &src, &dst);
+    SDL_RenderTexture(ren, a[sim.hasGoldenBoots ? TEX_BOOTS_GOLDEN : TEX_BOOTS_BASIC], &src, &dst);
+    if (sim.playerShootAnim > 0) {
+        SDL_RenderTexture(ren, a[TEX_CHAR_ARROW], &src, &dst);
     }
 
-    // Start button: frame 1 (pressed) right after each scripted click
-    bool pressed = false;
-    for (const Round& r : ROUNDS)
-        pressed |= f >= r.startClick && f < r.startClick + CLICK_FRAMES;
-    const SDL_FRect bsrc = cell(BUTTON_SHEET, pressed ? 1 : 0);
-    SDL_RenderTexture(ren, a[TEX_BUTTON], &bsrc, &START_BUTTON);
+    // Small tag above player so instructor spots them immediately
+    drawTextCentered(ren, drawPos.x, drawPos.y - 70.0f, "YOU", 1.75f,
+                     sim.hasGoldenBoots ? SDL_Color{255, 225, 80, 255} : SDL_Color{150, 255, 160, 255});
 }
 
-// Message panel over the map: after each round, and the final victory.
-void drawBanner(SDL_Renderer* ren, const Assets& a, int f)
-{
-    char line1[32], line2[32];
-    if (f >= VICTORY_FRAME) {
-        std::snprintf(line1, sizeof line1, "VICTORY!");
-        std::snprintf(line2, sizeof line2, "ALL BLOONS POPPED");
-    } else {
-        int r = 0;
-        while (r < ROUND_COUNT - 1 && !(f >= roundEnd(r) && f < roundEnd(r) + BANNER_FRAMES)) ++r;
-        if (r == ROUND_COUNT - 1) return;           // no message right now
-        std::snprintf(line1, sizeof line1, "ROUND %d COMPLETE", r + 1);
-        std::snprintf(line2, sizeof line2, "BONUS +$%d", ROUNDS[r].bonus);
-    }
-    SDL_RenderTexture(ren, a[TEX_PANEL], nullptr, &BANNER);
-    const float cx = BANNER.x + BANNER.w / 2;
-    drawTextCentered(ren, cx, BANNER.y + 40, line1);
-    drawTextCentered(ren, cx, BANNER.y + 74, line2);
-}
-
-// While a tower is being dragged: its range circle and a see-through tower at the cursor.
-void drawGhost(SDL_Renderer* ren, const Assets& a, int f)
-{
-    for (const Tower& t : TOWERS) {
-        if (f < t.pickFrame || f >= t.placeFrame) continue;
-        const SDL_FPoint at = cursorAt(f).pos;
-        const float r = KINDS[t.kind].range;
-        const SDL_FRect range = centered(at, 2 * r, 2 * r);
-        SDL_RenderTexture(ren, a[TEX_RANGE], nullptr, &range);
-
-        SDL_Texture* sheet = a[KIND_SHEET[t.kind]];
-        const SDL_FRect src = cell(TOWER_SHEET, 0), dst = centered(at, TOWER_SIZE, TOWER_SIZE);
-        SDL_SetTextureAlphaMod(sheet, 140);
-        SDL_RenderTexture(ren, sheet, &src, &dst);
-        SDL_SetTextureAlphaMod(sheet, 255);
+void drawProjectiles(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    for (const Projectile& pr : sim.projs) {
+        if (pr.life <= 0) continue;
+        if (pr.isBomb) {
+            SDL_FRect dst = centered(pr.pos, 38.0f, 38.0f);
+            SDL_RenderTexture(ren, a[TEX_PROJ_BOMB], nullptr, &dst);
+        } else {
+            double ang = std::atan2(pr.vel.y, pr.vel.x) * 180.0 / SDL_PI_D + 90.0;
+            SDL_FRect dst = centered(pr.pos, 20.0f, 56.0f);
+            if (pr.fromPlayer) SDL_SetTextureColorMod(a[TEX_PROJ_DART], 255, 235, 140);
+            SDL_RenderTextureRotated(ren, a[TEX_PROJ_DART], nullptr, &dst, ang, nullptr, SDL_FLIP_NONE);
+            SDL_SetTextureColorMod(a[TEX_PROJ_DART], 255, 255, 255);
+        }
     }
 }
 
-void drawCursor(SDL_Renderer* ren, const Assets& a, int f)
-{
-    const CursorPose c = cursorAt(f);
-    const SDL_FRect src = cell(CURSOR_SHEET, c.pressed ? 1 : 0);
-    const SDL_FRect dst{c.pos.x, c.pos.y, CURSOR_SHEET.cellW, CURSOR_SHEET.cellH};   // hotspot = top-left
-    SDL_RenderTexture(ren, a[TEX_CURSOR], &src, &dst);
+void drawEffects(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    for (const Fx& fx : sim.fxs) {
+        float t = float(fx.age) / float(fx.maxAge);
+        if (fx.kind == FxKind::POP) {
+            int f = std::min(5, int(t * 6.0f));
+            SDL_FRect src{f * 144.0f, 0.0f, 144.0f, 144.0f};
+            SDL_FRect dst = centered(fx.pos, fx.size, fx.size);
+            SDL_RenderTexture(ren, a[TEX_FX_POP], &src, &dst);
+        } else if (fx.kind == FxKind::EXPLOSION) {
+            int f = std::min(5, int(t * 6.0f));
+            SDL_FRect src{f * 224.0f, 0.0f, 224.0f, 224.0f};
+            SDL_FRect dst = centered(fx.pos, fx.size, fx.size);
+            SDL_RenderTexture(ren, a[TEX_FX_EXPLOSION], &src, &dst);
+        } else {
+            float sz = fx.size * (fx.kind == FxKind::SPARKLE ? (0.4f + 0.8f * t) : (0.5f + 0.6f * t));
+            Uint8 al = static_cast<Uint8>((1.0f - t) * fx.tint.a);
+            SDL_SetTextureColorMod(a[TEX_RANGE_RING], fx.tint.r, fx.tint.g, fx.tint.b);
+            SDL_SetTextureAlphaMod(a[TEX_RANGE_RING], al);
+            SDL_FRect dst = centered(fx.pos, sz, sz);
+            SDL_RenderTexture(ren, a[TEX_RANGE_RING], nullptr, &dst);
+            SDL_SetTextureColorMod(a[TEX_RANGE_RING], 255, 255, 255);
+            SDL_SetTextureAlphaMod(a[TEX_RANGE_RING], 255);
+        }
+    }
+
+    for (const FloatText& ft : sim.texts) {
+        float t = float(ft.age) / float(ft.maxAge);
+        SDL_Color c = ft.color;
+        c.a = static_cast<Uint8>((1.0f - t * t) * 255.0f);
+        drawTextCentered(ren, ft.pos.x, ft.pos.y, ft.text.c_str(), ft.scale, c);
+    }
 }
 
-void draw(SDL_Renderer* ren, const Assets& a, int f)
-{
-    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+void drawSidebar(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    SDL_FRect panel{float(PANEL_X), 0.0f, float(PANEL_W), float(LOGICAL_H)};
+    SDL_RenderTexture(ren, a[TEX_PANEL], nullptr, &panel);
+
+    // Stats card
+    SDL_RenderTexture(ren, a[TEX_SHOP_CARD], nullptr, &STATS_BOX);
+    SDL_FRect coin{STATS_BOX.x + 28, STATS_BOX.y + 24, 46, 46};
+    SDL_RenderTexture(ren, a[TEX_ICON_COIN], nullptr, &coin);
+    drawDigits(ren, a, coin.x + 56, coin.y + 2, "$" + std::to_string(sim.money), 42.0f);
+
+    SDL_FRect heart{STATS_BOX.x + 28, STATS_BOX.y + 84, 46, 46};
+    SDL_RenderTexture(ren, a[TEX_ICON_HEART], nullptr, &heart);
+    drawDigits(ren, a, heart.x + 56, heart.y + 2, std::to_string(sim.lives), 42.0f);
+
+    SDL_FRect flag{STATS_BOX.x + 28, STATS_BOX.y + 144, 46, 46};
+    SDL_RenderTexture(ren, a[TEX_ICON_ROUND], nullptr, &flag);
+    drawDigits(ren, a, flag.x + 56, flag.y + 2, std::to_string(std::max(1, sim.round)) + "/3", 42.0f);
+
+    // Shop header
+    drawTextCentered(ren, PANEL_X + PANEL_W * 0.5f, SHOP_HEADER.y + 8, "SHOP", 3.0f, {255, 232, 165, 255});
+
+    // 4 shop slots (switch to FAST variants in Round 3!)
+    const bool r3 = (sim.phase == Phase::R3_SETUP || sim.phase == Phase::R3_COMBAT || sim.phase == Phase::DEFEAT);
+    const TowerKind slots[4] = {
+        r3 ? TowerKind::DART_FAST        : TowerKind::DART,
+        r3 ? TowerKind::CANNON_FAST      : TowerKind::CANNON,
+        r3 ? TowerKind::BOAT_DART_FAST   : TowerKind::BOAT_DART,
+        r3 ? TowerKind::BOAT_CANNON_FAST : TowerKind::BOAT_CANNON,
+    };
+
+    for (int i = 0; i < 4; ++i) {
+        SDL_FRect r = CARD_RECTS[i];
+        TowerSpec sp = towerSpec(slots[i]);
+        SDL_RenderTexture(ren, a[TEX_SHOP_CARD], nullptr, &r);
+        SDL_FRect src{0, 0, 112, 112};
+        SDL_FRect icon = centered({r.x + r.w * 0.5f, r.y + 68}, 86, 86);
+        SDL_RenderTexture(ren, a[sp.tex], &src, &icon);
+        drawTextCentered(ren, r.x + r.w * 0.5f, r.y + 16, sp.water ? "WATER" : (sp.fast ? "FAST" : "LAND"), 1.5f,
+                         sp.water ? SDL_Color{25, 110, 165, 255} : (sp.fast ? SDL_Color{185, 80, 15, 255} : SDL_Color{75, 115, 45, 255}), false);
+        drawTextCentered(ren, r.x + r.w * 0.5f, r.y + 114, sp.name, 1.5f, {65, 38, 18, 255}, false);
+        drawTextCentered(ren, r.x + r.w * 0.5f, r.y + 134, ("$" + std::to_string(sp.cost)).c_str(), 1.8f, {115, 65, 18, 255}, false);
+    }
+
+    // Boots Upgrade card
+    SDL_RenderTexture(ren, a[TEX_SHOP_CARD], nullptr, &BOOTS_CARD);
+    SDL_FRect bsrc{0, 378.0f, 672.0f, 378.0f}; // facing down
+    SDL_FRect bicon = centered({BOOTS_CARD.x + 76, BOOTS_CARD.y + 56}, 178, 100);
+    SDL_RenderTexture(ren, a[sim.hasGoldenBoots ? TEX_BOOTS_GOLDEN : TEX_BOOTS_BASIC], &bsrc, &bicon);
+    drawText(ren, BOOTS_CARD.x + 144, BOOTS_CARD.y + 22,
+             sim.hasGoldenBoots ? "GOLDEN BOOTS" : "UPGRADE BOOTS", 2.0f, {70, 38, 16, 255}, false);
+    drawText(ren, BOOTS_CARD.x + 144, BOOTS_CARD.y + 52,
+             sim.hasGoldenBoots ? "EQUIPPED!" : "SPEED 2X + JUMP", 1.8f,
+             sim.hasGoldenBoots ? SDL_Color{35, 125, 40, 255} : SDL_Color{165, 75, 15, 255}, false);
+    drawText(ren, BOOTS_CARD.x + 144, BOOTS_CARD.y + 82,
+             sim.hasGoldenBoots ? "ACTIVE" : "$200", 2.0f, {95, 55, 18, 255}, false);
+
+    // Highlight Boots card when about to upgrade
+    if (sim.phase == Phase::UPGRADE_SHOW && !sim.hasGoldenBoots) {
+        strokeRect(ren, BOOTS_CARD, {255, 215, 60, 255}, 6.0f);
+    }
+
+    // Start button
+    SDL_FRect bsrcStart{sim.startPressed ? 180.0f : 0.0f, 0.0f, 180.0f, 76.0f};
+    SDL_RenderTexture(ren, a[TEX_START_SHEET], &bsrcStart, &START_BTN);
+}
+
+void drawGhostAndCursor(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    if (sim.dragActive != 0) {
+        TowerSpec sp = towerSpec(sim.dragKind);
+        bool valid = sim.dragActive > 0;
+        SDL_SetTextureColorMod(a[TEX_RANGE_RING], valid ? (sp.water ? 90 : 120) : 255,
+                               valid ? 245 : 70,
+                               valid ? (sp.water ? 255 : 130) : 70);
+        SDL_SetTextureAlphaMod(a[TEX_RANGE_RING], 115);
+        SDL_FRect rng = centered(sim.dragPos, sp.range * 2.0f, sp.range * 2.0f);
+        SDL_RenderTexture(ren, a[TEX_RANGE_RING], nullptr, &rng);
+        SDL_SetTextureColorMod(a[TEX_RANGE_RING], 255, 255, 255);
+        SDL_SetTextureAlphaMod(a[TEX_RANGE_RING], 255);
+
+        SDL_FRect src{0, 0, 112, 112};
+        SDL_FRect dst = centered(sim.dragPos, sp.water ? 104.0f : 94.0f, sp.water ? 104.0f : 94.0f);
+        SDL_SetTextureAlphaMod(a[sp.tex], 180);
+        SDL_RenderTexture(ren, a[sp.tex], &src, &dst);
+        SDL_SetTextureAlphaMod(a[sp.tex], 255);
+
+        if (!valid) {
+            drawTextCentered(ren, sim.dragPos.x, sim.dragPos.y - 68.0f, "WATER ONLY!", 2.2f, {255, 95, 85, 255});
+        }
+    }
+    drawCursor(ren, sim.cursorPos, sim.cursorPressed);
+}
+
+void drawBanners(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    if (sim.phase == Phase::DEFEAT) {
+        SDL_FRect full{0, 0, float(LOGICAL_W), float(LOGICAL_H)};
+        fillRect(ren, full, {50, 8, 8, 135});
+        SDL_FRect ban = centered({MAP_W * 0.5f, LOGICAL_H * 0.44f}, 820, 274);
+        SDL_RenderTexture(ren, a[TEX_BANNER_DEFEAT], nullptr, &ban);
+        drawTextCentered(ren, MAP_W * 0.5f, ban.y + ban.h + 26.0f,
+                         ("ROUND 3/3   POPS: " + std::to_string(sim.totalPops) + "   LIVES: 0").c_str(),
+                         2.8f, {255, 215, 195, 255});
+        drawTextCentered(ren, MAP_W * 0.5f, ban.y + ban.h + 72.0f,
+                         "PRESS R TO REPLAY  |  ESC TO QUIT", 2.0f, {235, 210, 190, 220});
+        return;
+    }
+
+    if (sim.bannerTimer > 0 && !sim.bannerLine1.empty()) {
+        float al = sim.bannerTimer < 20 ? float(sim.bannerTimer) / 20.0f : 1.0f;
+        SDL_FRect box = centered({MAP_W * 0.5f, 165.0f}, 640, 130);
+        fillRect(ren, {box.x - 4, box.y - 4, box.w + 8, box.h + 8}, {32, 20, 10, Uint8(225 * al)});
+        fillRect(ren, box, {72, 48, 28, Uint8(230 * al)});
+        strokeRect(ren, box, {245, 200, 80, Uint8(255 * al)}, 4.0f);
+        SDL_Color c1 = sim.bannerColor; c1.a = Uint8(255 * al);
+        SDL_Color c2{255, 245, 220, Uint8(255 * al)};
+        drawTextCentered(ren, box.x + box.w * 0.5f, box.y + 26, sim.bannerLine1.c_str(), 3.0f, c1);
+        drawTextCentered(ren, box.x + box.w * 0.5f, box.y + 74, sim.bannerLine2.c_str(), 2.3f, c2);
+    }
+}
+
+void draw(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+    SDL_SetRenderDrawColor(ren, 18, 12, 8, 255);
     SDL_RenderClear(ren);
 
-    SDL_RenderTexture(ren, a[TEX_MAP], nullptr, nullptr);
-    drawBloons(ren, a, f);
-    drawTowers(ren, a, f);
-    drawProjectiles(ren, a, f);
-    drawEffects(ren, a, f);
-    drawSidebar(ren, a, f);
-    drawBanner(ren, a, f);
-    drawGhost(ren, a, f);
-    drawCursor(ren, a, f);
+    if (sim.phase == Phase::MAP_SELECT) {
+        drawMapSelect(ren, a, sim);
+        SDL_RenderPresent(ren);
+        return;
+    }
+
+    // Subtle camera shake on explosions / leaks
+    float sx = 0.0f, sy = 0.0f;
+    if (sim.shakeFrames > 0) {
+        sx = std::sin(sim.frame * 1.9f) * float(sim.shakeFrames) * 0.45f;
+        sy = std::cos(sim.frame * 2.3f) * float(sim.shakeFrames) * 0.45f;
+    }
+    SDL_FRect mapDst{sx, sy, float(MAP_W), float(MAP_H)};
+    SDL_RenderTexture(ren, a[TEX_MAP_MEADOW], nullptr, &mapDst);
+
+    drawBloons(ren, a, sim);
+    drawTowers(ren, a, sim);
+    drawPlayer(ren, a, sim);
+    drawProjectiles(ren, a, sim);
+    drawEffects(ren, a, sim);
+
+    // Red leak vignette flash
+    if (sim.damageFlash > 0) {
+        Uint8 al = static_cast<Uint8>(sim.damageFlash * 5);
+        fillRect(ren, {0, 0, float(MAP_W), float(MAP_H)}, {220, 20, 20, al});
+    }
+
+    drawSidebar(ren, a, sim);
+    drawBanners(ren, a, sim);
+    drawGhostAndCursor(ren, a, sim);
 
     SDL_RenderPresent(ren);
 }
 
-// The main loop: draw frame after frame at ~60 FPS. The scene plays once and then holds
-// on its last frame until the window is closed (the only event that is handled).
-void runScene(SDL_Renderer* ren, const Assets& a)
-{
-    int frame = START_FRAME;
+// ============================================================================
+// 9. Main Loop & Optional Offscreen Frame Dump
+// ============================================================================
+
+int runDump(SDL_Renderer* ren, SDL_Surface* backbuf, const Assets& a, const std::string& outDir, const std::vector<int>& frames) {
+    std::filesystem::create_directories(outDir);
+    std::vector<int> sorted = frames;
+    std::sort(sorted.begin(), sorted.end());
+    Sim sim;
+    size_t next = 0;
+    const int last = sorted.back();
+    for (int f = 0; f <= last; ++f) {
+        if (f > 0) sim.step();
+        while (next < sorted.size() && sorted[next] == f) {
+            draw(ren, a, sim);
+            char fn[64];
+            std::snprintf(fn, sizeof fn, "frame_%04d.png", f);
+            std::string full = (std::filesystem::path(outDir) / fn).string();
+            if (!IMG_SavePNG(backbuf, full.c_str())) {
+                std::cerr << "Failed to save " << full << ": " << SDL_GetError() << std::endl;
+                return 1;
+            }
+            std::cout << "saved " << fn << " phase=" << int(sim.phase)
+                      << " money=" << sim.money << " lives=" << sim.lives
+                      << " bloons=" << sim.bloons.size() << " pops=" << sim.totalPops
+                      << " zepPop=" << sim.zeppelinPopped << std::endl;
+            ++next;
+        }
+    }
+    return 0;
+}
+
+void runLive(SDL_Renderer* ren, const Assets& a) {
+    Sim sim;
+    for (int i = 0; i < START_FRAME; ++i) sim.step();
+
     bool quit = false;
     Uint64 before = SDL_GetTicks();
     while (!quit) {
         SDL_Event e;
-        while (SDL_PollEvent(&e))
+        while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) quit = true;
-
-        draw(ren, a, frame);
-        if (frame < LAST_FRAME) ++frame;
+            else if (e.type == SDL_EVENT_KEY_DOWN) {
+                if (e.key.key == SDLK_ESCAPE) quit = true;
+                else if (e.key.key == SDLK_R) sim.reset();
+            }
+        }
+        sim.step();
+        draw(ren, a, sim);
 
         const Uint64 elapsed = SDL_GetTicks() - before;
         if (elapsed < FRAME_MS) SDL_Delay(static_cast<Uint32>(FRAME_MS - elapsed));
@@ -888,19 +1758,35 @@ void runScene(SDL_Renderer* ren, const Assets& a)
 
 } // namespace
 
-// ============================================================================
-// 8. Entry point
-// ============================================================================
+int main(int argc, char** argv) {
+    const bool dumpMode = argc > 1 && std::strcmp(argv[1], "--dump") == 0;
+    std::vector<int> frames;
+    if (dumpMode) {
+        if (argc < 4) {
+            std::cerr << "Usage: bloons_sdl_poc --dump <out_dir> <frame1> [frame2 ...]\n";
+            return 1;
+        }
+        for (int i = 3; i < argc; ++i) {
+            int frame = 0;
+            const char* end = argv[i] + std::strlen(argv[i]);
+            auto [ptr, ec] = std::from_chars(argv[i], end, frame);
+            if (ec != std::errc{} || ptr != end || frame < 0) {
+                std::cerr << "Invalid frame: " << argv[i] << '\n';
+                return 1;
+            }
+            frames.push_back(frame);
+        }
+    }
+    Sdl sdl;
+    if (!initSdl(sdl, dumpMode)) return 1;
 
-int main()
-{
-    Sdl sdl;                      // window + renderer, released automatically on every return
-    if (!initSdl(sdl)) return 1;
-
-    Assets assets;                // declared after sdl: textures are freed before the renderer
+    Assets assets;
     if (!loadAssets(sdl.ren, assets)) return 1;
 
-    validateScript();
-    runScene(sdl.ren, assets);
+    if (dumpMode) {
+        return runDump(sdl.ren, sdl.backbuf, assets, argv[2], frames);
+    }
+
+    runLive(sdl.ren, assets);
     return 0;
 }

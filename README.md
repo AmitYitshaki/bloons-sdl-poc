@@ -6,11 +6,14 @@ Its purpose is to demonstrate the planned **visual design, layout, animations, a
 
 ## Current Behavior
 
-The current mock-up is a **scripted, non-interactive ~29-second scene** (~60 FPS, `1280×720`) driven purely by the frame counter in `main.cpp`:
+The current mock-up is a **scripted, non-interactive gameplay demonstration** (about 110 seconds at 60 FPS, initially `1280×720` with a `1920×1080` logical canvas). It uses the updated art from the ECS project and plays automatically.
 
-- **Round 1**: Places a Dart Monkey and a Bomb Cannon, presses Start, pops 2 red, 2 blue, and 2 yellow bloons (yellow splits into 2 blues), and awards a `+$100` round bonus.
-- **Round 2**: Places a second Dart Monkey, presses Start, and clears 4 black bloons (each splits into 4 yellows → 8 blues → 8 reds).
-- **Ending**: Displays the `VICTORY!` banner and holds on the final frame until the window is closed (`SDL_EVENT_QUIT`).
+- **Map selection.** The cursor previews Meadow, Desert, and Space, selects Meadow, and presses Play.
+- **Round 1.** The player places a Dart Monkey and a Bomb Cannon, moves around the map, and fires darts alongside the towers.
+- **Upgrade.** The player buys Golden Boots, sprints faster, and jumps across the path.
+- **Round 2.** The player buys a Monkey Boat, demonstrates water-only placement, and fights a stronger wave with camo and iron bloons.
+- **Round 3.** The player spends the remaining budget on fast towers and boats. A heavily armored Zeppelin bursts into a swarm of bloons, which eventually overwhelms the defenses.
+- **Ending.** The lives counter reaches zero and the `DEFEAT` screen stays visible. Press **R** to replay or **Esc** to quit at any time.
 
 ## Prerequisites
 
@@ -19,7 +22,7 @@ The current mock-up is a **scripted, non-interactive ~29-second scene** (~60 FPS
 - **C++20 compiler** (e.g., MinGW GCC, MSVC, or Clang)
 - **Ninja** (optional; used by default in CLion on Windows)
 
-> Python 3 with `Pillow`, `numpy`, and `scipy` is only needed if you want to re-run the optional asset/path scripts under `tools/`. It is **not** required to build or run the mock-up.
+All runtime assets are included in the repository. Python is not required to build or run the mock-up.
 
 ## Setup
 
@@ -55,12 +58,13 @@ git -C lib/SDL_image checkout 2e55e0fa25ca5cac5697cd061aa89a86071ce53e
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 
 # Build (SDL3 and SDL3_image are compiled statically; the first build takes a moment)
-cmake --build build --target bloons_sdl_poc
+cmake --build build --config Debug --target bloons_sdl_poc
 ```
 
-Run from the repository root (or from the folder containing the executable, since `CMakeLists.txt` copies `res/` next to it post-build):
+Run from the repository root (or from the folder containing the executable, since `CMakeLists.txt` copies `assets/` next to it post-build):
 
 - **Windows:** `.\build\bloons_sdl_poc.exe`
+- **Windows with a multi-configuration generator (e.g., Visual Studio):** `.\build\Debug\bloons_sdl_poc.exe`
 - **Linux / macOS:** `./build/bloons_sdl_poc`
 
 ### Option 2 — CLion
@@ -74,7 +78,7 @@ Run from the repository root (or from the folder containing the executable, sinc
 1. Install the **C/C++** (`ms-vscode.cpptools`) and **CMake Tools** (`ms-vscode.cmake-tools`) extensions.
 2. Open the repository folder in VS Code and select a C++20 kit/compiler when prompted.
 3. Configure and build the `bloons_sdl_poc` target via CMake Tools (or your own local `.vscode/tasks.json` / `.vscode/launch.json`).
-4. When debugging, set `"cwd": "${workspaceFolder}"` so the relative `"res/..."` asset paths resolve properly.
+4. When debugging, set `"cwd": "${workspaceFolder}"` so the relative `"assets/..."` paths resolve properly.
 
 *(If you only have CLion's bundled toolchain on Windows and not standalone CMake/MinGW on `PATH`, point CMake Tools and `launch.json` at `<CLion>\bin\cmake\win\x64\bin\cmake.exe`, `<CLion>\bin\ninja\win\x64\ninja.exe`, `<CLion>\bin\mingw\bin\gcc.exe` / `g++.exe`, and `<CLion>\bin\gdb\win\x64\bin\gdb.exe`.)*
 
@@ -83,31 +87,34 @@ Run from the repository root (or from the folder containing the executable, sinc
 You can start playback at any frame by defining `BLOONS_DEBUG_START_FRAME`:
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-DBLOONS_DEBUG_START_FRAME=1100"
-cmake --build build --target bloons_sdl_poc
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-DBLOONS_DEBUG_START_FRAME=2172"
+cmake --build build --config Debug --target bloons_sdl_poc
 ```
 
-Frame `1100` jumps directly to the start of Round 2.
+Frame `2172` jumps directly to the start of Round 2 combat. To return to the beginning, reconfigure with `-DCMAKE_CXX_FLAGS=""`.
+
+To export individual frames without opening the game window, run the following command from the repository root.
+
+```powershell
+.\build\bloons_sdl_poc.exe --dump tools/screens 155 1000 1900 2500 4685 5500 6471 6685
+```
+
+The command saves PNG screenshots and prints the current phase, money, lives, bloon count, pop count, and whether the Zeppelin has burst. On Linux or macOS, use `./build/bloons_sdl_poc` in place of the Windows executable path.
 
 ## Project Structure
 
 ```text
 bloons-sdl-poc/
-├── CMakeLists.txt      # CMake build config (static SDL3 + SDL3_image, copies res/)
+├── CMakeLists.txt      # CMake build config (static SDL3 + SDL3_image, copies assets/)
 ├── main.cpp            # Entire scripted mock-up (single translation unit)
-├── res/                # Runtime PNG assets and sprite sheets (loaded from "res/...")
-├── assets_raw/         # Source art inputs for tools/prepare_assets.py
-├── ASSET_PROMPTS.md    # Image-generation prompts and checklists used for art assets
-└── tools/              # Asset processing, path tracing, and offscreen screenshot helpers
-    ├── prepare_assets.py
-    ├── trace_path.py
-    ├── path_points.txt
-    └── harness/        # Standalone offscreen frame renderer (Linux-oriented CMake paths)
+├── assets/             # Maps, character/tower sprites, UI, and fonts from the ECS project
+├── ASSET_PROMPTS.md    # Historical art prompts for the original mock-up
+└── tools/              # Legacy asset-processing tools and local screenshot output
 ```
 
 ## Troubleshooting
 
 - **Missing `lib/SDL` or `lib/SDL_image` error during configure:** Make sure you cloned both repositories into `lib/SDL` and `lib/SDL_image` (see [Setup](#setup)).
 - **CMake version too old:** `CMakeLists.txt` specifies `cmake_minimum_required(VERSION 4.2)`. Update CMake or use CLion's bundled CMake.
-- **`Failed to load res/...` at startup:** Run the binary from either the project root or the executable's directory (where `res/` is copied during build).
-- **Stale file in `build/res/` after deleting an asset:** CMake uses `copy_directory_if_different`, which does not remove deleted files from the output directory. Delete `<build-dir>/res` and rebuild if needed.
+- **`Failed to load assets/...` at startup:** Run the binary from either the project root or the executable's directory (where `assets/` is copied during build).
+- **Stale assets in the build directory:** CMake uses `copy_directory_if_different`, which does not remove deleted files from the output directory. Run from the repository root to use the current assets, or clean and rebuild the target.
