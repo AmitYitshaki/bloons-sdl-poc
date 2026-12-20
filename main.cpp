@@ -8,10 +8,9 @@
 //   3. Upgrade: Player buys Golden Boots and Goggles -> sprint, jump, and target Camo.
 //   4. Round 2: Player buys a Monkey Boat placed inside the water pond, sprints & jumps
 //      over the path while fighting Blue, Yellow, Camo, and Iron bloons.
-//   5. Round 3: Player buys a Royal Suit and reinforces the defenses, pursues a lone
-//      Zeppelin alongside the towers, and clears the round.
-//   6. Round 4: Player spends the remaining money, fights a slow Zeppelin and a massive
-//      swarm. The Zeppelin bursts into more bloons, overwhelming the defenses -> DEFEAT.
+//   5. Round 3: Player equips a Royal Suit, spends the remaining money on fast towers,
+//      and fights a slow Zeppelin and a massive swarm. The Zeppelin bursts into more
+//      bloons, overwhelming the defenses -> DEFEAT.
 //
 // Optional CLI for automated visual verification:
 //   bloons_sdl_poc --dump <out_dir> <frame1> <frame2> ...
@@ -525,12 +524,10 @@ enum class Phase {
     SUIT_UPGRADE,
     R3_SETUP,
     R3_COMBAT,
-    R4_SETUP,
-    R4_COMBAT,
     DEFEAT,
 };
 
-constexpr int TOTAL_ROUNDS = 4;
+constexpr int TOTAL_ROUNDS = 3;
 
 // Matches the keyboard sheet's five frames, ordered from left to right.
 enum class MovementInput { Idle, Up, Down, Left, Right };
@@ -581,7 +578,7 @@ struct Sim {
 
     int money = 700;
     int lives = 100;
-    int round = 0; // 1..4 once map starts
+    int round = 0; // 1..3 once map starts
     int totalPops = 0;
     bool hasGoldenBoots = false;
     bool hasGoggles = false;
@@ -679,11 +676,11 @@ struct Sim {
             wave.clear();
             waveIdx = 0;
             int t = 10;
-            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::RED});    t += 32; }
-            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::BLUE});   t += 30; }
-            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::GREEN});  t += 28; }
-            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::YELLOW}); t += 24; }
-            for (int i = 0; i < 3; ++i) { wave.push_back({t, BloonKind::BLACK});  t += 36; }
+            for (int i = 0; i < 4; ++i) { wave.push_back({t, BloonKind::RED});    t += 26; }
+            for (int i = 0; i < 4; ++i) { wave.push_back({t, BloonKind::BLUE});   t += 24; }
+            for (int i = 0; i < 4; ++i) { wave.push_back({t, BloonKind::GREEN});  t += 22; }
+            for (int i = 0; i < 4; ++i) { wave.push_back({t, BloonKind::YELLOW}); t += 20; }
+            for (int i = 0; i < 2; ++i) { wave.push_back({t, BloonKind::BLACK});  t += 28; }
         } else if (p == Phase::UPGRADE_SHOW) {
             bannerLine1 = "ROUND 1 COMPLETE!";
             bannerLine2 = "BONUS +$250";
@@ -699,66 +696,47 @@ struct Sim {
             wave.clear();
             waveIdx = 0;
             int t = 10;
-            for (int i = 0; i < 8; ++i)  { wave.push_back({t, BloonKind::BLUE});   t += 22; }
-            for (int i = 0; i < 8; ++i)  { wave.push_back({t, BloonKind::YELLOW}); t += 20; }
-            for (int i = 0; i < 10; ++i) { wave.push_back({t, BloonKind::CAMO});   t += 26; }
-            for (int i = 0; i < 8; ++i)  { wave.push_back({t, BloonKind::IRON});   t += 34; }
-            for (int i = 0; i < 6; ++i)  { wave.push_back({t, BloonKind::CAMO});   t += 20; }
+            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::BLUE});   t += 18; }
+            for (int i = 0; i < 6; ++i) { wave.push_back({t, BloonKind::YELLOW}); t += 16; }
+            for (int i = 0; i < 8; ++i) { wave.push_back({t, BloonKind::CAMO});   t += 21; }
+            for (int i = 0; i < 5; ++i) { wave.push_back({t, BloonKind::IRON});   t += 25; }
+            for (int i = 0; i < 4; ++i) { wave.push_back({t, BloonKind::CAMO});   t += 17; }
         } else if (p == Phase::SUIT_UPGRADE) {
-            constexpr int roundBonus = 450;
+            const int finalTowerBudget = towerSpec(TowerKind::BOAT_CANNON_FAST).cost
+                + towerSpec(TowerKind::BOAT_DART_FAST).cost + 2 * towerSpec(TowerKind::DART_FAST).cost
+                + towerSpec(TowerKind::CANNON_FAST).cost;
+            const int roundBonus = std::max(0, finalTowerBudget + SUIT_UPGRADE_COST - money);
             bannerLine1 = "ROUND 2 COMPLETE!";
             bannerLine2 = "BONUS +$" + std::to_string(roundBonus);
             bannerColor = {255, 225, 95, 255};
             bannerTimer = 75;
             money += roundBonus;
         } else if (p == Phase::R3_SETUP) {
-            round = 3;
+            round = TOTAL_ROUNDS;
             actions = {
-                {0, TowerKind::DART_FAST,        { 410, 560},  25,  90, false},
-                {1, TowerKind::CANNON_FAST,      { 635, 620}, 105, 170, false},
+                {0, TowerKind::DART_FAST,        { 410, 560},  20,  70, false},
+                {1, TowerKind::CANNON_FAST,      { 635, 620},  80, 130, false},
+                {3, TowerKind::BOAT_CANNON_FAST, {1130, 645}, 140, 190, false},
+                {2, TowerKind::BOAT_DART_FAST,   { 880, 492}, 200, 250, false},
+                {0, TowerKind::DART_FAST,        { 665, 795}, 260, 310, false},
             };
         } else if (p == Phase::R3_COMBAT) {
             wave.clear();
             waveIdx = 0;
             zeppelinAnnounced = false;
             zeppelinPopped = false;
-            bannerLine1 = "ROUND 3: ZEPPELIN";
-            bannerLine2 = "FOLLOW THE BOSS!";
-            bannerColor = {255, 225, 95, 255};
-            bannerTimer = 120;
-            wave.push_back({35, BloonKind::ZEPPELIN});
-        } else if (p == Phase::R4_SETUP) {
-            round = TOTAL_ROUNDS;
-            actions = {
-                {3, TowerKind::BOAT_CANNON_FAST, {1130, 645},  95, 155, false},
-                {2, TowerKind::BOAT_DART_FAST,   { 880, 492}, 165, 225, false},
-                {0, TowerKind::DART_FAST,        { 665, 795}, 235, 295, false},
-            };
-            int finalTowerBudget = 0;
-            for (const PlacementAction& action : actions) finalTowerBudget += towerSpec(action.kind).cost;
-            const int roundBonus = std::max(0, finalTowerBudget - money);
-            money += roundBonus;
-            bannerLine1 = "ROUND 3 COMPLETE!";
-            bannerLine2 = roundBonus > 0 ? "BONUS +$" + std::to_string(roundBonus) : "FINAL ROUND AHEAD";
-            bannerColor = {255, 225, 95, 255};
-            bannerTimer = 90;
-        } else if (p == Phase::R4_COMBAT) {
-            wave.clear();
-            waveIdx = 0;
-            zeppelinAnnounced = false;
-            zeppelinPopped = false;
             // Tightly packed opening swarm
             int t = 8;
-            for (int i = 0; i < 18; ++i) { wave.push_back({t, BloonKind::YELLOW, 1.15f}); t += 10; }
-            for (int i = 0; i < 14; ++i) { wave.push_back({t, BloonKind::CAMO,   1.18f}); t += 12; }
-            for (int i = 0; i < 12; ++i) { wave.push_back({t, BloonKind::IRON,   1.12f}); t += 14; }
+            for (int i = 0; i < 10; ++i) { wave.push_back({t, BloonKind::YELLOW, 1.15f}); t += 8; }
+            for (int i = 0; i < 10; ++i) { wave.push_back({t, BloonKind::CAMO,   1.18f}); t += 10; }
+            for (int i = 0; i < 6;  ++i) { wave.push_back({t, BloonKind::IRON,   1.12f}); t += 12; }
             // THE ZEPPELIN BOSS!
             wave.push_back({t + 15, BloonKind::ZEPPELIN, 1.0f});
             // Relentless backup swarm behind & around the Zeppelin
             int t2 = t + 50;
-            for (int i = 0; i < 25; ++i) { wave.push_back({t2, BloonKind::YELLOW, 1.25f}); t2 += 9; }
-            for (int i = 0; i < 22; ++i) { wave.push_back({t2, BloonKind::CAMO,   1.25f}); t2 += 10; }
-            for (int i = 0; i < 20; ++i) { wave.push_back({t2, BloonKind::IRON,   1.20f}); t2 += 11; }
+            for (int i = 0; i < 33; ++i) { wave.push_back({t2, BloonKind::YELLOW, 1.25f}); t2 += 7; }
+            for (int i = 0; i < 26; ++i) { wave.push_back({t2, BloonKind::CAMO,   1.25f}); t2 += 8; }
+            for (int i = 0; i < 26; ++i) { wave.push_back({t2, BloonKind::IRON,   1.20f}); t2 += 9; }
             for (int i = 0; i < 30; ++i) { wave.push_back({t2, BloonKind::BLACK,  1.28f}); t2 += 7; }
             for (int i = 0; i < 40; ++i) { wave.push_back({t2, BloonKind::RED,    1.45f}); t2 += 5; }
         } else if (p == Phase::DEFEAT) {
@@ -791,7 +769,7 @@ struct Sim {
         zeppelinPopped = true;
         shakeFrames = 26;
         bannerLine1 = "ZEPPELIN POPPED!";
-        bannerLine2 = phase == Phase::R3_COMBAT ? "ROUND 3 CLEAR!" : "SWARM INCOMING!";
+        bannerLine2 = "SWARM INCOMING!";
         bannerColor = {255, 110, 75, 255};
         bannerTimer = 110;
 
@@ -801,11 +779,8 @@ struct Sim {
             spawnFx(FxKind::EXPLOSION, pos + off, rng.range(160, 250), 36);
         }
 
-        // Round 3 is a duel. The final Zeppelin releases the full swarm.
-        if (phase == Phase::R3_COMBAT) return;
-
         // Release a huge wave of bloons directly onto the path!
-        const int totalChildren = 68;
+        constexpr int totalChildren = 78;
         for (int i = 0; i < totalChildren; ++i) {
             BloonKind ck = BloonKind::YELLOW;
             if (i < 10) ck = BloonKind::IRON;
@@ -1054,8 +1029,7 @@ struct Sim {
             return;
         }
 
-        const bool fighting = phase == Phase::R1_COMBAT || phase == Phase::R2_COMBAT ||
-            phase == Phase::R3_COMBAT || phase == Phase::R4_COMBAT;
+        const bool fighting = phase == Phase::R1_COMBAT || phase == Phase::R2_COMBAT || phase == Phase::R3_COMBAT;
         if (fighting && routeIdx >= route.size() && frame >= nextMoveDecision) chooseCombatPosition();
 
         // Finish a deliberate route before selecting a new position near a crowd.
@@ -1138,7 +1112,7 @@ struct Sim {
             if (e.kind == BloonKind::ZEPPELIN && !zeppelinAnnounced) {
                 zeppelinAnnounced = true;
                 bannerLine1 = "WARNING: ZEPPELIN!";
-                bannerLine2 = phase == Phase::R3_COMBAT ? "FOLLOW THE BOSS!" : "FOCUS FIRE!";
+                bannerLine2 = "FOLLOW THE BOSS!";
                 bannerColor = {255, 95, 70, 255};
                 bannerTimer = 95;
             }
@@ -1277,11 +1251,10 @@ struct Sim {
         }
         projs.erase(std::remove_if(projs.begin(), projs.end(), [](const Projectile& p) { return p.life <= 0; }), projs.end());
 
-        // Let the third-round boss explosion and victory banner play before setting up Round 4.
+        // The first two rounds finish when their waves are cleared.
         if (waveIdx >= wave.size() && bloons.empty()) {
             if (phase == Phase::R1_COMBAT) enterPhase(Phase::UPGRADE_SHOW);
             else if (phase == Phase::R2_COMBAT) enterPhase(Phase::SUIT_UPGRADE);
-            else if (phase == Phase::R3_COMBAT && bannerTimer == 0) enterPhase(Phase::R4_SETUP);
         }
     }
 
@@ -1379,19 +1352,9 @@ struct Sim {
                 break;
             case Phase::R3_SETUP:
                 stepPlayer();
-                stepSetupScript(Phase::R3_COMBAT, 225);
+                stepSetupScript(Phase::R3_COMBAT, 355);
                 break;
             case Phase::R3_COMBAT:
-                cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.08f);
-                cursorPressed = false;
-                stepPlayer();
-                stepCombat();
-                break;
-            case Phase::R4_SETUP:
-                stepPlayer();
-                stepSetupScript(Phase::R4_COMBAT, 355);
-                break;
-            case Phase::R4_COMBAT:
                 cursorPos = lerp(cursorPos, {PANEL_X + 240.0f, 880.0f}, 0.08f);
                 cursorPressed = false;
                 stepPlayer();

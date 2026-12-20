@@ -6,7 +6,7 @@ Its purpose is to demonstrate the planned **visual design, layout, animations, a
 
 ## Current Behavior
 
-The current mock-up is a **scripted, non-interactive gameplay demonstration** (about 160 seconds at 60 FPS, initially `1280×720` with a `1920×1080` logical canvas). It uses the updated art from the ECS project and plays automatically.
+The current mock-up is a **scripted, non-interactive gameplay demonstration** (about 100 seconds at 60 FPS, initially `1280×720` with a `1920×1080` logical canvas). It uses the updated art from the ECS project and plays automatically.
 
 A keyboard overlay in the lower-left corner highlights the arrow key corresponding to the player's current movement and the space bar when the player jumps. All keys return to their normal appearance when the player stops and lands.
 
@@ -14,8 +14,7 @@ A keyboard overlay in the lower-left corner highlights the arrow key correspondi
 - **Round 1.** The player places a Dart Monkey and a Bomb Cannon, moves around the map, and fires darts alongside the towers.
 - **Upgrade.** The player buys Golden Boots for faster movement and path jumps, then a hat with goggles to detect Camo bloons and increase attack range.
 - **Round 2.** The player buys a Monkey Boat, demonstrates water-only placement, and fights a stronger wave. Towers ignore Camo bloons, and Iron bloons can only be damaged by bombs. The player moves to positions near concentrated groups of bloons.
-- **Round 3.** The player equips a Royal Suit for stronger, faster darts and buys two fast towers. A lone, slow Zeppelin enters the map. The player follows it, jumping across the path when needed to stay in attack range, and successfully defeats it.
-- **Round 4.** The player spends the remaining budget on fast boats and another tower. A second Zeppelin advances alongside a large swarm of bloons and releases more bloons when it bursts, eventually overwhelming the defenses.
+- **Round 3.** The player equips a Royal Suit for stronger, faster darts and spends the remaining budget on fast towers and boats. A slow Zeppelin advances alongside a large swarm. When it bursts, it releases 78 additional bloons, overwhelming the defenses.
 - **Ending.** The lives counter reaches zero and the `DEFEAT` screen stays visible. Press **R** to replay or **Esc** to quit at any time.
 
 ## Prerequisites
@@ -90,16 +89,16 @@ Run from the repository root (or from the folder containing the executable, sinc
 You can start playback at any frame by defining `BLOONS_DEBUG_START_FRAME`:
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-DBLOONS_DEBUG_START_FRAME=2308"
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-DBLOONS_DEBUG_START_FRAME=1994"
 cmake --build build --config Debug --target bloons_sdl_poc
 ```
 
-Frame `2308` jumps directly to the start of Round 2 combat. Frame `5471` starts the solo Zeppelin battle, while frame `7324` starts the final round. To return to the beginning, reconfigure with `-DCMAKE_CXX_FLAGS=""`.
+Frame `1994` jumps directly to the start of Round 2 combat. Frame `4141` starts the final round. To return to the beginning, reconfigure with `-DCMAKE_CXX_FLAGS=""`.
 
 To export individual frames without opening the game window, run the following command from the repository root.
 
 ```powershell
-.\build\bloons_sdl_poc.exe --dump tools/screens 155 1000 1860 2000 2670 5140 6000 6713 6859 7324 8000 9129 9520
+.\build\bloons_sdl_poc.exe --dump tools/screens 155 750 1540 1700 2400 3680 4141 4700 5732 5900 5950
 ```
 
 The command saves PNG screenshots and prints the current phase, money, lives, bloon count, pop count, and whether the Zeppelin has burst. On Linux or macOS, use `./build/bloons_sdl_poc` in place of the Windows executable path.
