@@ -1858,12 +1858,19 @@ void drawKeyboardOverlay(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
     drawSpaceBar(ren, a[TEX_SPACE_BAR], sim.playerJumping);
 }
 
-void draw(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
+void drawPauseOverlay(SDL_Renderer* ren) {
+    fillRect(ren, {0, 0, float(LOGICAL_W), float(LOGICAL_H)}, {0, 0, 0, 140});
+    drawTextCentered(ren, LOGICAL_W * 0.5f, LOGICAL_H * 0.5f - 60.0f, "PAUSED", 8.0f, {255, 230, 130, 255});
+    drawTextCentered(ren, LOGICAL_W * 0.5f, LOGICAL_H * 0.5f + 40.0f, "PRESS S TO RESUME", 2.6f);
+}
+
+void draw(SDL_Renderer* ren, const Assets& a, const Sim& sim, bool paused = false) {
     SDL_SetRenderDrawColor(ren, 18, 12, 8, 255);
     SDL_RenderClear(ren);
 
     if (sim.phase == Phase::MAP_SELECT) {
         drawMapSelect(ren, a, sim);
+        if (paused) drawPauseOverlay(ren);
         SDL_RenderPresent(ren);
         return;
     }
@@ -1893,6 +1900,7 @@ void draw(SDL_Renderer* ren, const Assets& a, const Sim& sim) {
     if (sim.phase != Phase::DEFEAT) drawKeyboardOverlay(ren, a, sim);
     drawBanners(ren, a, sim);
     drawGhostAndCursor(ren, a, sim);
+    if (paused) drawPauseOverlay(ren);
 
     SDL_RenderPresent(ren);
 }
@@ -1934,6 +1942,7 @@ void runLive(SDL_Renderer* ren, const Assets& a) {
     for (int i = 0; i < START_FRAME; ++i) sim.step();
 
     bool quit = false;
+    bool paused = false;
     Uint64 before = SDL_GetTicks();
     while (!quit) {
         SDL_Event e;
@@ -1942,10 +1951,11 @@ void runLive(SDL_Renderer* ren, const Assets& a) {
             else if (e.type == SDL_EVENT_KEY_DOWN) {
                 if (e.key.key == SDLK_ESCAPE) quit = true;
                 else if (e.key.key == SDLK_R) sim.reset();
+                else if (e.key.key == SDLK_S && !e.key.repeat) paused = !paused;
             }
         }
-        sim.step();
-        draw(ren, a, sim);
+        if (!paused) sim.step();
+        draw(ren, a, sim, paused);
 
         const Uint64 elapsed = SDL_GetTicks() - before;
         if (elapsed < FRAME_MS) SDL_Delay(static_cast<Uint32>(FRAME_MS - elapsed));

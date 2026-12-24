@@ -15,7 +15,7 @@ A keyboard overlay in the lower-left corner highlights the arrow key correspondi
 - **Upgrade.** The player buys Golden Boots for faster movement and path jumps, then a hat with goggles to detect Camo bloons and increase attack range.
 - **Round 2.** The player buys a Monkey Boat, demonstrates water-only placement, and fights a stronger wave. Towers ignore Camo bloons, and Iron bloons can only be damaged by bombs. The player moves to positions near concentrated groups of bloons.
 - **Round 3.** The player equips a Royal Suit for stronger, faster darts and spends the remaining budget on fast towers and boats. A slow Zeppelin advances alongside a large swarm. When it bursts, it releases 78 additional bloons, overwhelming the defenses.
-- **Ending.** The lives counter reaches zero and the `DEFEAT` screen stays visible. Press **R** to replay or **Esc** to quit at any time.
+- **Ending.** The lives counter reaches zero and the `DEFEAT` screen stays visible. Press **S** to pause or resume, **R** to replay, or **Esc** to quit at any time.
 
 ## Prerequisites
 
